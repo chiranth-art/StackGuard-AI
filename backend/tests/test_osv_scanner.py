@@ -99,3 +99,101 @@ async def test_osv_connection_error():
     assert result["vulnerable"] is None
     assert result["vulnerability_count"] is None
     assert result["vulnerabilities"] == []
+
+# --------------------------------------------------
+# OSV scanner security tests
+# --------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_rejects_invalid_package_name():
+    """Reject package names containing invalid characters."""
+
+    result = await scan_package("../requests", "2.19.1")
+
+    assert result["error"] == "Invalid package name"
+    assert result["vulnerable"] is None
+    assert result["vulnerabilities"] == []
+
+
+@pytest.mark.asyncio
+async def test_rejects_empty_package_name():
+    """Reject empty package names."""
+
+    result = await scan_package("", "2.19.1")
+
+    assert "Package name cannot be empty" in result["error"]
+    assert result["vulnerable"] is None
+
+
+@pytest.mark.asyncio
+async def test_rejects_empty_version():
+    """Reject empty package versions."""
+
+    result = await scan_package("requests", "")
+
+    assert "Package version cannot be empty" in result["error"]
+    assert result["vulnerable"] is None
+
+
+@pytest.mark.asyncio
+async def test_rejects_invalid_osv_response():
+    """Reject API responses that are not dictionaries."""
+
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json = MagicMock(return_value=["unexpected", "data"])
+
+    mock_client = create_mock_client(response=response)
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await scan_package("requests", "2.19.1")
+
+    assert "invalid response" in result["error"]
+    assert result["vulnerable"] is None
+
+
+@pytest.mark.asyncio
+async def test_rejects_invalid_vulnerabilities_list():
+    """Reject malformed vulnerabilities data."""
+
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json = MagicMock(return_value={
+        "vulns": "unexpected data"
+    })
+
+    mock_client = create_mock_client(response=response)
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await scan_package("requests", "2.19.1")
+
+    assert "invalid vulnerabilities list" in result["error"]
+    assert result["vulnerable"] is None
+
+
+@pytest.mark.asyncio
+async def test_handles_malformed_vulnerability_fields():
+    """Reject malformed individual vulnerability entries."""
+
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json = MagicMock(return_value={
+        "vulns": ["unexpected vulnerability entry"]
+    })
+
+    mock_client = create_mock_client(response=response)
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await scan_package("requests", "2.19.1")
+
+    assert "invalid vulnerability entry" in result["error"]
+    assert result["vulnerable"] is None
