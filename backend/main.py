@@ -1,9 +1,12 @@
-from fastapi import FastAPI
 
-# Create our FastAPI application
+from fastapi import FastAPI, UploadFile, File, HTTPException
+
+from app.services.scan_service import scan_requirements
+
+
 app = FastAPI(
     title="StackGuard AI",
-    description="Smart Software Dependency Risk Analyzer",
+    description="Smart Software Dependency Risk Analyzer and Technology Stack Recommendation System",
     version="1.0.0"
 )
 
@@ -11,8 +14,9 @@ app = FastAPI(
 @app.get("/")
 def home():
     return {
+        "project": "StackGuard AI",
         "message": "Welcome to StackGuard AI",
-        "status": "Backend is running successfully"
+        "status": "running"
     }
 
 
@@ -20,5 +24,52 @@ def home():
 def health_check():
     return {
         "status": "healthy",
-        "application": "StackGuard AI"
+        "service": "StackGuard AI Backend"
     }
+
+
+@app.post("/api/v1/scans/upload")
+async def upload_requirements(file: UploadFile = File(...)):
+
+    # Validate filename
+    if file.filename != "requirements.txt":
+        raise HTTPException(
+            status_code=400,
+            detail="Please upload a file named requirements.txt"
+        )
+
+    try:
+        # Read uploaded file
+        file_content = await file.read()
+
+        # Maximum file size: 1 MB
+        max_file_size = 1024 * 1024
+
+        if len(file_content) > max_file_size:
+            raise HTTPException(
+                status_code=413,
+                detail="File size exceeds the 1 MB limit"
+            )
+
+        if not file_content.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded requirements.txt file is empty"
+            )
+
+        # Decode file
+        try:
+            requirements_text = file_content.decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPException(
+                status_code=400,
+                detail="File must contain valid UTF-8 text"
+            )
+
+        # Scan dependencies
+        result = await scan_requirements(requirements_text)
+
+        return result
+
+    finally:
+        await file.close()
