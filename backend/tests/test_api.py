@@ -127,13 +127,9 @@ def test_valid_requirements_upload():
 
     data = response.json()
 
-    # Verify project summary
     assert data["project_summary"] == mock_result["project_summary"]
-
-    # Verify health summary
     assert data["health_summary"] == mock_result["health_summary"]
 
-    # Verify dependency details
     assert len(data["dependencies"]) == 1
 
     dependency = data["dependencies"][0]
@@ -145,17 +141,14 @@ def test_valid_requirements_upload():
     assert dependency["vulnerable"] is False
     assert dependency["vulnerability_count"] == 0
 
-    # Verify nested analysis results
     assert dependency["risk"]["risk_level"] == "SAFE"
     assert dependency["maintenance"]["maintenance_status"] == "ACTIVE"
     assert dependency["license"]["category"] == "PERMISSIVE"
     assert dependency["version_health"]["version_status"] == "UP_TO_DATE"
 
-    # Verify Pydantic-added default fields
     assert "operator" in dependency
     assert "version_constraint" in dependency
 
-    # Verify scan service was called correctly
     mock_scan.assert_awaited_once_with("requests==2.19.1")
 
 
@@ -271,6 +264,51 @@ def test_large_upload_reads_only_one_mb_plus_one_byte():
     assert read_sizes == [1024 * 1024 + 1]
 
 
+def test_upload_rejects_missing_filename():
+    """Test rejection when the uploaded filename is missing."""
+
+    response = client.post(
+        "/api/v1/scans/upload",
+        files={
+            "file": (
+                None,
+                b"requests==2.19.1",
+                "text/plain"
+            )
+        }
+    )
+
+    assert response.status_code == 422
+
+
+def test_upload_handles_analysis_failure():
+    """Test handling of an unexpected analysis pipeline failure."""
+
+    test_client = TestClient(
+        app,
+        raise_server_exceptions=False
+    )
+
+    with patch(
+        "main.scan_requirements",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("Analysis failed")
+    ):
+        response = test_client.post(
+            "/api/v1/scans/upload",
+            files={
+                "file": (
+                    "requirements.txt",
+                    b"requests==2.19.1",
+                    "text/plain"
+                )
+            }
+        )
+
+    assert response.status_code == 500
+    assert "Analysis failed" not in response.text
+
+
 # --------------------------------------------------
 # GitHub repository scanning API tests
 # --------------------------------------------------
@@ -297,7 +335,6 @@ def test_successful_github_repository_scan():
 
     data = response.json()
 
-    # Verify repository information
     assert data["repository"]["owner"] == "fastapi"
     assert data["repository"]["name"] == "fastapi"
     assert data["repository"]["url"] == (
@@ -305,15 +342,12 @@ def test_successful_github_repository_scan():
     )
     assert data["repository"]["dependency_file"] == "requirements.txt"
 
-    # Verify project summary
     assert data["project_summary"]["total_dependencies"] == 1
     assert data["project_summary"]["project_risk_level"] == "SAFE"
 
-    # Verify dependency details
     assert len(data["dependencies"]) == 1
     assert data["dependencies"][0]["name"] == "requests"
 
-    # Verify service invocation
     mock_scan.assert_awaited_once()
 
 
