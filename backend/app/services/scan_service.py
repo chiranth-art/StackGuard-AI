@@ -1,66 +1,134 @@
 
+import asyncio
+
 from app.analyzers.dependency_parser import parse_requirements
-from app.integrations.osv_scanner import scan_package
 from app.analyzers.risk_engine import calculate_risk
+from app.analyzers.maintenance_analyzer import analyze_maintenance
+from app.analyzers.license_analyzer import analyze_license
+from app.analyzers.version_analyzer import analyze_version
+from app.integrations.osv_scanner import scan_package
+
+
+async def run_analyzer(analyzer, *args):
+    """
+    Run an analyzer without allowing its failure
+    to interrupt the complete dependency scan.
+    """
+    try:
+        return await analyzer(*args)
+
+    except Exception as exc:
+        return {
+            "error": str(exc),
+            "status": "FAILED"
+        }
 
 
 async def scan_requirements(content: str) -> dict:
     """
-    Scan dependencies from requirements.txt
+    Run unified dependency analysis on requirements.txt.
+
+    Includes:
+    - Vulnerability detection
+    - Vulnerability risk scoring
+    - Maintenance analysis
+    - License classification
+    - Version health comparison
     """
 
-    # Step 1: Parse the requirements file
     dependencies = parse_requirements(content)
-
     results = []
 
-    # Step 2: Process each dependency
     for dependency in dependencies:
 
         name = dependency["name"]
         version = dependency["version"]
+        is_exact = dependency["is_exact"] and bool(version)
 
-        # Packages without exact versions cannot be reliably scanned
-        if not dependency["is_exact"] or not version:
+        # Maintenance and license analysis do not
+        # require an exact declared version.
+        maintenance_task = run_analyzer(
+            analyze_maintenance, name
+        )
 
-            results.append({
-                **dependency,
-                "scan_status": "SKIPPED_VERSION_NOT_EXACT",
-                "vulnerable": None,
-                "vulnerability_count": None,
-                "vulnerabilities": [],
-                "risk": {
-                    "risk_score": None,
-                    "risk_level": "UNKNOWN",
-                    "reason": "Exact package version required for scanning"
-                }
-            })
+        license_task = run_analyzer(
+            analyze_license, name
+        )
 
-            continue
+        maintenance, license_result = await asyncio.gather(
+            maintenance_task,
+            license_task
+        )
 
-        # Step 3: Scan package using OSV
-        scan_result = await scan_package(name, version)
+        # Default vulnerability and version results.
+        vulnerability = {
+            "scan_status": "SKIPPED_VERSION_NOT_EXACT",
+            "vulnerable": None,
+            "vulnerability_count": None,
+            "vulnerabilities": [],
+            "risk": {
+                "risk_score": None,
+                "risk_level": "UNKNOWN",
+                "reason": "Exact declared version required for scanning"
+            }
+        }
 
-        # Step 4: Calculate risk
-        risk = calculate_risk(scan_result)
+        version_result = {
+            "package": name,
+            "declared_version": version,
+            "latest_version": None,
+            "version_status": "SKIPPED_VERSION_NOT_EXACT",
+            "update_available": None,
+            "versions_behind": None,
+            "reason": "Exact declared version required for comparison"
+        }
 
-        # Step 5: Store final package result
+        if is_exact:
+
+            # Run vulnerability and version analysis.
+            osv_task = run_analyzer(scan_package, name, version)
+            version_task = run_analyzer(
+                analyze_version, name, version
+            )
+
+            scan_result, version_result = await asyncio.gather(
+                osv_task,
+                version_task
+            )
+
+            risk = calculate_risk(scan_result)
+
+            vulnerability = {
+                "scan_status": (
+                    "FAILED" if scan_result.get("error")
+                    else "COMPLETED"
+                ),
+                "vulnerable": scan_result.get("vulnerable"),
+                "vulnerability_count": scan_result.get(
+                    "vulnerability_count"
+                ),
+                "vulnerabilities": scan_result.get(
+                    "vulnerabilities", []
+                ),
+                "risk": risk
+            }
+
+        # Assemble unified dependency result.
         results.append({
             **dependency,
-            "scan_status": (
-                "FAILED" if scan_result.get("error") else "COMPLETED"
-            ),
-            "vulnerable": scan_result.get("vulnerable"),
-            "vulnerability_count": scan_result.get(
+            "scan_status": vulnerability["scan_status"],
+            "vulnerable": vulnerability["vulnerable"],
+            "vulnerability_count": vulnerability[
                 "vulnerability_count"
-            ),
-            "vulnerabilities": scan_result.get(
-                "vulnerabilities", []
-            ),
-            "risk": risk
+            ],
+            "vulnerabilities": vulnerability["vulnerabilities"],
+            "risk": vulnerability["risk"],
+            "maintenance": maintenance,
+            "license": license_result,
+            "version_health": version_result
         })
 
-    # Step 6: Calculate project summary
+    # Project-level vulnerability summary.
     successfully_scanned = [
         package for package in results
         if package["scan_status"] == "COMPLETED"
@@ -82,7 +150,6 @@ async def scan_requirements(content: str) -> dict:
         if package["risk"]["risk_score"] is not None
     ]
 
-    # Highest package risk represents project risk
     if scores:
         project_risk_score = max(scores)
 
