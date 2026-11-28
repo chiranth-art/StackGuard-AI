@@ -128,6 +128,7 @@ async def scan_requirements(content: str) -> dict:
             "version_health": version_result
         })
 
+    
     # Project-level vulnerability summary.
     successfully_scanned = [
         package for package in results
@@ -168,6 +169,58 @@ async def scan_requirements(content: str) -> dict:
         project_risk_score = None
         project_risk_level = "UNKNOWN"
 
+    # Maintenance summary.
+    maintenance_statuses = [
+        package["maintenance"].get(
+            "maintenance_status", "UNKNOWN"
+        )
+        for package in results
+    ]
+
+    maintenance_summary = {
+        "active": maintenance_statuses.count("ACTIVE"),
+        "moderate": maintenance_statuses.count("MODERATE"),
+        "low": maintenance_statuses.count("LOW"),
+        "stale": maintenance_statuses.count("STALE"),
+        "unknown": maintenance_statuses.count("UNKNOWN")
+    }
+
+    # License summary.
+    license_categories = [
+        package["license"].get("category", "UNKNOWN")
+        for package in results
+    ]
+
+    license_summary = {
+        "permissive": license_categories.count("PERMISSIVE"),
+        "weak_copyleft": license_categories.count("WEAK_COPYLEFT"),
+        "copyleft": license_categories.count("COPYLEFT"),
+        "public_domain": license_categories.count("PUBLIC_DOMAIN"),
+        "unknown": license_categories.count("UNKNOWN")
+    }
+
+    # Version health summary.
+    version_statuses = [
+        package["version_health"].get(
+            "version_status", "UNKNOWN"
+        )
+        for package in results
+    ]
+
+    version_summary = {
+        "up_to_date": version_statuses.count("UP_TO_DATE"),
+        "outdated": version_statuses.count("OUTDATED"),
+        "ahead_of_pypi": version_statuses.count("AHEAD_OF_PYPI"),
+        "skipped": version_statuses.count(
+            "SKIPPED_VERSION_NOT_EXACT"
+        ),
+        "unknown": version_statuses.count("UNKNOWN"),
+        "failed": sum(
+            1 for package in results
+            if package["version_health"].get("status") == "FAILED"
+        )
+    }
+
     return {
         "project_summary": {
             "total_dependencies": len(dependencies),
@@ -185,6 +238,11 @@ async def scan_requirements(content: str) -> dict:
             "total_vulnerabilities": total_vulnerabilities,
             "project_risk_score": project_risk_score,
             "project_risk_level": project_risk_level
+        },
+        "health_summary": {
+            "maintenance": maintenance_summary,
+            "licenses": license_summary,
+            "versions": version_summary
         },
         "dependencies": results
     }
