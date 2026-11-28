@@ -1,0 +1,267 @@
+
+import pytest
+
+from app.integrations.github_client import parse_github_repository_url
+import base64
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+
+from app.integrations.github_client import fetch_requirements_file
+
+
+def test_valid_github_repository_url():
+    """Test parsing a valid GitHub repository URL."""
+
+    owner, repository = parse_github_repository_url(
+        "https://github.com/fastapi/fastapi"
+    )
+
+    assert owner == "fastapi"
+    assert repository == "fastapi"
+
+
+def test_valid_github_url_with_git_extension():
+    """Test GitHub URLs ending with .git."""
+
+    owner, repository = parse_github_repository_url(
+        "https://github.com/fastapi/fastapi.git"
+    )
+
+    assert owner == "fastapi"
+    assert repository == "fastapi"
+
+
+def test_rejects_non_https_url():
+    """Reject HTTP URLs."""
+
+    with pytest.raises(ValueError, match="Only HTTPS"):
+        parse_github_repository_url(
+            "http://github.com/fastapi/fastapi"
+        )
+
+
+def test_rejects_non_github_domain():
+    """Reject domains other than github.com."""
+
+    with pytest.raises(ValueError, match="Only github.com"):
+        parse_github_repository_url(
+            "https://example.com/fastapi/fastapi"
+        )
+
+
+def test_rejects_extra_path_segments():
+    """Reject URLs with additional path segments."""
+
+    with pytest.raises(ValueError, match="format"):
+        parse_github_repository_url(
+            "https://github.com/fastapi/fastapi/tree/main"
+        )
+
+
+def test_rejects_missing_repository_name():
+    """Reject URLs without a repository name."""
+
+    with pytest.raises(ValueError):
+        parse_github_repository_url(
+            "https://github.com/fastapi"
+        )
+
+
+def test_rejects_credentials_in_url():
+    """Reject URLs containing credentials."""
+
+    with pytest.raises(ValueError, match="Credentials"):
+        parse_github_repository_url(
+            "https://user:password@github.com/fastapi/fastapi"
+        )
+
+
+def test_rejects_custom_port():
+    """Reject URLs using a custom port."""
+
+    with pytest.raises(ValueError, match="Custom ports"):
+        parse_github_repository_url(
+            "https://github.com:8080/fastapi/fastapi"
+        )
+
+
+def test_rejects_query_parameters():
+    """Reject URLs containing query parameters."""
+
+    with pytest.raises(ValueError, match="Query parameters"):
+        parse_github_repository_url(
+            "https://github.com/fastapi/fastapi?tab=readme"
+        )
+
+
+def test_rejects_invalid_repository_characters():
+    """Reject malformed repository names."""
+
+    with pytest.raises(ValueError, match="Invalid GitHub repository"):
+        parse_github_repository_url(
+            "https://github.com/fastapi/repo%2Fmalicious"
+        )
+
+
+@pytest.mark.asyncio
+async def test_fetch_requirements_file_success():
+    """Test successful retrieval and decoding of requirements.txt."""
+
+    content = "fastapi==0.115.0\nrequests==2.32.0"
+
+    encoded_content = base64.b64encode(
+        content.encode("utf-8")
+    ).decode("utf-8")
+
+    mock_response = MagicMock()
+
+    mock_response.json.return_value = {
+        "type": "file",
+        "size": len(content.encode("utf-8")),
+        "encoding": "base64",
+        "content": encoded_content
+    }
+
+    mock_response.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+
+    with patch(
+        "app.integrations.github_client.httpx.AsyncClient"
+    ) as mock_async_client:
+
+        mock_async_client.return_value.__aenter__.return_value = mock_client
+
+        result = await fetch_requirements_file(
+            "https://github.com/fastapi/fastapi"
+        )
+
+    assert result == content
+
+    mock_client.get.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_fetch_requirements_file_rejects_oversized_file():
+    """Reject requirements files larger than 1 MB."""
+
+    mock_response = MagicMock()
+
+    mock_response.json.return_value = {
+        "type": "file",
+        "size": 1024 * 1024 + 1,
+        "encoding": "base64",
+        "content": ""
+    }
+
+    mock_response.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+
+    with patch(
+        "app.integrations.github_client.httpx.AsyncClient"
+    ) as mock_async_client:
+
+        mock_async_client.return_value.__aenter__.return_value = mock_client
+
+        with pytest.raises(ValueError, match="1 MB"):
+            await fetch_requirements_file(
+                "https://github.com/fastapi/fastapi"
+            )
+
+
+@pytest.mark.asyncio
+async def test_fetch_requirements_file_rejects_empty_file():
+    """Reject empty requirements files."""
+
+    mock_response = MagicMock()
+
+    mock_response.json.return_value = {
+        "type": "file",
+        "size": 0,
+        "encoding": "base64",
+        "content": ""
+    }
+
+    mock_response.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+
+    with patch(
+        "app.integrations.github_client.httpx.AsyncClient"
+    ) as mock_async_client:
+
+        mock_async_client.return_value.__aenter__.return_value = mock_client
+
+        with pytest.raises(ValueError, match="empty"):
+            await fetch_requirements_file(
+                "https://github.com/fastapi/fastapi"
+            )
+
+
+@pytest.mark.asyncio
+async def test_fetch_requirements_file_rejects_invalid_utf8():
+    """Reject files that are not valid UTF-8."""
+
+    encoded_content = base64.b64encode(
+        b"\xff\xfe\xfa"
+    ).decode("utf-8")
+
+    mock_response = MagicMock()
+
+    mock_response.json.return_value = {
+        "type": "file",
+        "size": 3,
+        "encoding": "base64",
+        "content": encoded_content
+    }
+
+    mock_response.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+
+    with patch(
+        "app.integrations.github_client.httpx.AsyncClient"
+    ) as mock_async_client:
+
+        mock_async_client.return_value.__aenter__.return_value = mock_client
+
+        with pytest.raises(ValueError, match="UTF-8"):
+            await fetch_requirements_file(
+                "https://github.com/fastapi/fastapi"
+            )
+
+
+@pytest.mark.asyncio
+async def test_fetch_requirements_file_rejects_non_file():
+    """Reject GitHub responses that are not regular files."""
+
+    mock_response = MagicMock()
+
+    mock_response.json.return_value = {
+        "type": "dir",
+        "size": 0,
+        "encoding": "none",
+        "content": ""
+    }
+
+    mock_response.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+
+    with patch(
+        "app.integrations.github_client.httpx.AsyncClient"
+    ) as mock_async_client:
+
+        mock_async_client.return_value.__aenter__.return_value = mock_client
+
+        with pytest.raises(ValueError, match="regular file"):
+            await fetch_requirements_file(
+                "https://github.com/fastapi/fastapi"
+            )

@@ -1,6 +1,8 @@
 
 from unittest.mock import AsyncMock, patch
 
+import httpx
+
 from starlette.datastructures import UploadFile
 from fastapi.testclient import TestClient
 
@@ -11,10 +13,14 @@ from main import app
 client = TestClient(app)
 
 
-def test_valid_requirements_upload():
-    """Test successful upload and complete frontend API response."""
+# --------------------------------------------------
+# Shared mock response for dependency scanning
+# --------------------------------------------------
 
-    mock_result = {
+def sample_scan_result():
+    """Return a sample dependency scan response."""
+
+    return {
         "project_summary": {
             "total_dependencies": 1,
             "scanned_dependencies": 1,
@@ -75,6 +81,30 @@ def test_valid_requirements_upload():
             }
         ]
     }
+
+
+def repository_scan_mock_result():
+    """Return a sample GitHub repository scan response."""
+
+    return {
+        "repository": {
+            "owner": "fastapi",
+            "name": "fastapi",
+            "url": "https://github.com/fastapi/fastapi",
+            "dependency_file": "requirements.txt"
+        },
+        **sample_scan_result()
+    }
+
+
+# --------------------------------------------------
+# Requirements upload API tests
+# --------------------------------------------------
+
+def test_valid_requirements_upload():
+    """Test successful upload and complete frontend API response."""
+
+    mock_result = sample_scan_result()
 
     with patch(
         "main.scan_requirements",
@@ -239,3 +269,143 @@ def test_large_upload_reads_only_one_mb_plus_one_byte():
     )
 
     assert read_sizes == [1024 * 1024 + 1]
+
+
+# --------------------------------------------------
+# GitHub repository scanning API tests
+# --------------------------------------------------
+
+def test_successful_github_repository_scan():
+    """Test successful GitHub repository scanning."""
+
+    mock_result = repository_scan_mock_result()
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        return_value=mock_result
+    ) as mock_scan:
+
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    # Verify repository information
+    assert data["repository"]["owner"] == "fastapi"
+    assert data["repository"]["name"] == "fastapi"
+    assert data["repository"]["url"] == (
+        "https://github.com/fastapi/fastapi"
+    )
+    assert data["repository"]["dependency_file"] == "requirements.txt"
+
+    # Verify project summary
+    assert data["project_summary"]["total_dependencies"] == 1
+    assert data["project_summary"]["project_risk_level"] == "SAFE"
+
+    # Verify dependency details
+    assert len(data["dependencies"]) == 1
+    assert data["dependencies"][0]["name"] == "requests"
+
+    # Verify service invocation
+    mock_scan.assert_awaited_once()
+
+
+def test_github_scan_rejects_non_github_url():
+    """Test rejection of URLs that do not belong to GitHub."""
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=ValueError(
+            "Only github.com repository URLs are allowed"
+        )
+    ) as mock_scan:
+
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://example.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Only github.com repository URLs are allowed"
+    )
+
+    mock_scan.assert_awaited_once()
+
+
+def test_github_scan_handles_missing_repository():
+    """Test handling of a missing repository or requirements file."""
+
+    request = httpx.Request(
+        "GET",
+        "https://api.github.com/repos/fastapi/fastapi/contents/requirements.txt"
+    )
+
+    error_response = httpx.Response(
+        404,
+        request=request
+    )
+
+    github_error = httpx.HTTPStatusError(
+        "Not found",
+        request=request,
+        response=error_response
+    )
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=github_error
+    ):
+
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 404
+    assert "not found" in response.json()["detail"].lower()
+
+
+def test_github_scan_handles_connection_error():
+    """Test handling of GitHub API connection failures."""
+
+    request = httpx.Request(
+        "GET",
+        "https://api.github.com"
+    )
+
+    connection_error = httpx.ConnectError(
+        "Connection failed",
+        request=request
+    )
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=connection_error
+    ):
+
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == (
+        "Unable to connect to GitHub"
+    )
