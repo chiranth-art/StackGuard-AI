@@ -39,27 +39,30 @@ async def upload_requirements(file: UploadFile = File(...)):
         )
 
     try:
-        # Read uploaded file
-        file_content = await file.read()
-
         # Maximum file size: 1 MB
         max_file_size = 1024 * 1024
 
+        # Read at most 1 MB + 1 byte
+        file_content = await file.read(max_file_size + 1)
+
+        # Reject files larger than 1 MB
         if len(file_content) > max_file_size:
             raise HTTPException(
                 status_code=413,
                 detail="File size exceeds the 1 MB limit"
             )
 
+        # Reject empty files
         if not file_content.strip():
             raise HTTPException(
                 status_code=400,
                 detail="The uploaded requirements.txt file is empty"
             )
 
-        # Decode file
+        # Decode file using UTF-8
         try:
             requirements_text = file_content.decode("utf-8")
+
         except UnicodeDecodeError:
             raise HTTPException(
                 status_code=400,
@@ -72,4 +75,5 @@ async def upload_requirements(file: UploadFile = File(...)):
         return result
 
     finally:
+        # Always close the uploaded file
         await file.close()

@@ -1,16 +1,18 @@
 
 from unittest.mock import AsyncMock, patch
 
+from starlette.datastructures import UploadFile
 from fastapi.testclient import TestClient
 
 from main import app
 
 
+# Create FastAPI test client
 client = TestClient(app)
 
 
 def test_valid_requirements_upload():
-    """A valid requirements.txt file should be scanned successfully."""
+    """Test successful requirements.txt upload."""
 
     mock_result = {
         "project_summary": {
@@ -50,7 +52,7 @@ def test_valid_requirements_upload():
 
 
 def test_rejects_incorrect_filename():
-    """Files with a different filename should be rejected."""
+    """Test rejection of incorrect filenames."""
 
     response = client.post(
         "/api/v1/scans/upload",
@@ -70,7 +72,7 @@ def test_rejects_incorrect_filename():
 
 
 def test_rejects_empty_file():
-    """An empty requirements file should be rejected."""
+    """Test rejection of empty files."""
 
     response = client.post(
         "/api/v1/scans/upload",
@@ -90,7 +92,7 @@ def test_rejects_empty_file():
 
 
 def test_rejects_invalid_utf8():
-    """Files containing invalid UTF-8 should be rejected."""
+    """Test rejection of invalid UTF-8 content."""
 
     response = client.post(
         "/api/v1/scans/upload",
@@ -110,7 +112,7 @@ def test_rejects_invalid_utf8():
 
 
 def test_rejects_file_larger_than_one_mb():
-    """Files larger than the 1 MB limit should be rejected."""
+    """Test rejection of files larger than 1 MB."""
 
     large_content = b"a" * (1024 * 1024 + 1)
 
@@ -129,3 +131,30 @@ def test_rejects_file_larger_than_one_mb():
     assert response.json()["detail"] == (
         "File size exceeds the 1 MB limit"
     )
+
+
+
+def test_large_upload_reads_only_one_mb_plus_one_byte():
+    """Verify that oversized uploads are rejected after a bounded read."""
+
+    original_read = UploadFile.read
+    read_sizes = []
+
+    async def tracked_read(self, size=-1):
+        read_sizes.append(size)
+        return await original_read(self, size)
+
+    with patch.object(UploadFile, "read", tracked_read):
+        response = client.post(
+            "/api/v1/scans/upload",
+            files={
+                "file": (
+                    "requirements.txt",
+                    b"a" * (1024 * 1024 + 100),
+                    "text/plain"
+                )
+            }
+        )
+
+    assert response.status_code == 413
+    assert read_sizes == [1024 * 1024 + 1]
