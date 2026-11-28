@@ -1,0 +1,101 @@
+
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+from app.integrations.osv_scanner import scan_package
+
+
+def create_mock_client(response=None, error=None):
+    """Create a mock async HTTP client without making network requests."""
+
+    mock_client = MagicMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    if error:
+        mock_client.post = AsyncMock(side_effect=error)
+    else:
+        mock_client.post = AsyncMock(return_value=response)
+
+    return mock_client
+
+
+@pytest.mark.asyncio
+async def test_package_with_vulnerabilities():
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json = MagicMock(return_value={
+        "vulns": [
+            {
+                "id": "GHSA-TEST-1234",
+                "summary": "A test security vulnerability",
+                "severity": [
+                    {
+                        "type": "CVSS_V3",
+                        "score": "7.5"
+                    }
+                ],
+                "modified": "2026-01-01T00:00:00Z",
+                "references": [
+                    {"url": "https://example.com/advisory"}
+                ]
+            }
+        ]
+    })
+
+    mock_client = create_mock_client(response=response)
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await scan_package("requests", "2.19.1")
+
+    assert result["package"] == "requests"
+    assert result["version"] == "2.19.1"
+    assert result["vulnerable"] is True
+    assert result["vulnerability_count"] == 1
+    assert result["vulnerabilities"][0]["id"] == "GHSA-TEST-1234"
+
+
+@pytest.mark.asyncio
+async def test_package_without_vulnerabilities():
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json = MagicMock(return_value={"vulns": []})
+
+    mock_client = create_mock_client(response=response)
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await scan_package("numpy", "1.26.4")
+
+    assert result["package"] == "numpy"
+    assert result["version"] == "1.26.4"
+    assert result["vulnerable"] is False
+    assert result["vulnerability_count"] == 0
+    assert result["vulnerabilities"] == []
+
+
+@pytest.mark.asyncio
+async def test_osv_connection_error():
+    mock_client = create_mock_client(
+        error=httpx.ConnectError("Connection failed")
+    )
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await scan_package("requests", "2.19.1")
+
+    assert result["package"] == "requests"
+    assert result["version"] == "2.19.1"
+    assert result["error"] == "Connection failed"
+    assert result["vulnerable"] is None
+    assert result["vulnerability_count"] is None
+    assert result["vulnerabilities"] == []
