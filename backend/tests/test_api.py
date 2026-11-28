@@ -409,3 +409,97 @@ def test_github_scan_handles_connection_error():
     assert response.json()["detail"] == (
         "Unable to connect to GitHub"
     )
+
+
+# --------------------------------------------------
+# Stack Advisor recommendation API tests
+# --------------------------------------------------
+
+def test_recommendations_for_scan_without_issues():
+    """Test recommendation endpoint when no recommendations are needed."""
+
+    scan_result = sample_scan_result()
+
+    response = client.post(
+        "/api/v1/recommendations",
+        json=scan_result
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["summary"]["total_recommendations"] == 0
+    assert data["recommendations"] == []
+
+
+def test_recommendations_for_critical_vulnerability():
+    """Test that a critical vulnerability generates a critical recommendation."""
+
+    scan_result = sample_scan_result()
+
+    dependency = scan_result["dependencies"][0]
+
+    dependency["vulnerable"] = True
+    dependency["vulnerability_count"] = 1
+    dependency["vulnerabilities"] = [
+        {
+            "id": "CVE-2026-12345",
+            "summary": "Test vulnerability",
+            "severity": "CRITICAL"
+        }
+    ]
+
+    dependency["risk"] = {
+        "risk_score": 95,
+        "risk_level": "CRITICAL",
+        "reason": "Critical vulnerability detected"
+    }
+
+    response = client.post(
+        "/api/v1/recommendations",
+        json=scan_result
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["summary"]["critical"] == 1
+    assert data["summary"]["total_recommendations"] >= 1
+
+    security_recommendations = [
+        item for item in data["recommendations"]
+        if item["category"] == "SECURITY"
+    ]
+
+    assert len(security_recommendations) == 1
+    assert security_recommendations[0]["priority"] == "CRITICAL"
+    assert security_recommendations[0]["package"] == "requests"
+
+
+def test_recommendations_reject_invalid_scan_request():
+    """Test validation of an incomplete scan request."""
+
+    response = client.post(
+        "/api/v1/recommendations",
+        json={}
+    )
+
+    assert response.status_code == 422
+
+
+def test_recommendation_endpoint_openapi_schema():
+    """Verify recommendation endpoint is documented in OpenAPI."""
+
+    openapi = app.openapi()
+
+    assert "/api/v1/recommendations" in openapi["paths"]
+
+    operation = openapi["paths"]["/api/v1/recommendations"]["post"]
+
+    assert operation["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]["$ref"] == (
+        "#/components/schemas/RecommendationResponse"
+    )

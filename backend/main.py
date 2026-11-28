@@ -5,12 +5,16 @@ from fastapi import FastAPI, UploadFile, File, HTTPException
 
 from app.services.scan_service import scan_requirements
 from app.services.repository_service import scan_github_repository
+from app.services.recommendation_service import (
+    generate_recommendations as build_recommendations
+)
 
 from app.schemas.scan_schema import ScanResponse
 from app.schemas.repository_schema import (
     RepositoryScanRequest,
     RepositoryScanResponse
 )
+from app.schemas.recommendation_schema import RecommendationResponse
 
 
 app = FastAPI(
@@ -63,7 +67,6 @@ def health_check():
 )
 async def upload_requirements(file: UploadFile = File(...)):
 
-    # Validate filename
     if file.filename != "requirements.txt":
         raise HTTPException(
             status_code=400,
@@ -71,27 +74,22 @@ async def upload_requirements(file: UploadFile = File(...)):
         )
 
     try:
-        # Maximum file size: 1 MB
         max_file_size = 1024 * 1024
 
-        # Read at most 1 MB + 1 byte
         file_content = await file.read(max_file_size + 1)
 
-        # Reject files larger than 1 MB
         if len(file_content) > max_file_size:
             raise HTTPException(
                 status_code=413,
                 detail="File size exceeds the 1 MB limit"
             )
 
-        # Reject empty files
         if not file_content.strip():
             raise HTTPException(
                 status_code=400,
                 detail="The uploaded requirements.txt file is empty"
             )
 
-        # Decode file using UTF-8
         try:
             requirements_text = file_content.decode("utf-8")
 
@@ -101,13 +99,11 @@ async def upload_requirements(file: UploadFile = File(...)):
                 detail="File must contain valid UTF-8 text"
             )
 
-        # Scan dependencies
         result = await scan_requirements(requirements_text)
 
         return result
 
     finally:
-        # Always close the uploaded file
         await file.close()
 
 
@@ -129,26 +125,22 @@ async def scan_github_repository_endpoint(
 ):
 
     try:
-        # Run repository scanning
         result = await scan_github_repository(
             str(request.repository_url)
         )
 
         return result
 
-    # Invalid repository URL or input
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
             detail=str(exc)
         ) from exc
 
-    # GitHub API HTTP errors
     except httpx.HTTPStatusError as exc:
 
         status_code = exc.response.status_code
 
-        # Repository or requirements.txt not found
         if status_code == 404:
             raise HTTPException(
                 status_code=404,
@@ -159,7 +151,6 @@ async def scan_github_repository_endpoint(
                 )
             ) from exc
 
-        # GitHub API rate limit exceeded
         if (
             status_code == 403
             and exc.response.headers.get("X-RateLimit-Remaining") == "0"
@@ -172,15 +163,35 @@ async def scan_github_repository_endpoint(
                 )
             ) from exc
 
-        # Other GitHub API errors
         raise HTTPException(
             status_code=502,
             detail="Unable to retrieve repository data from GitHub"
         ) from exc
 
-    # Network and connection errors
     except httpx.RequestError as exc:
         raise HTTPException(
             status_code=502,
             detail="Unable to connect to GitHub"
         ) from exc
+
+
+# --------------------------------------------------
+# Stack Advisor recommendation endpoint
+# --------------------------------------------------
+
+@app.post(
+    "/api/v1/recommendations",
+    response_model=RecommendationResponse,
+    summary="Generate technology recommendations",
+    description=(
+        "Generate prioritized, evidence-based recommendations "
+        "from an existing StackGuard AI dependency scan result."
+    )
+)
+async def recommend_from_scan(scan_result: ScanResponse):
+
+    result = build_recommendations(
+        scan_result.model_dump()
+    )
+
+    return result
