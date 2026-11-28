@@ -2,6 +2,7 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException
 
 from app.services.scan_service import scan_requirements
+from app.schemas.scan_schema import ScanResponse
 
 
 app = FastAPI(
@@ -28,7 +29,12 @@ def health_check():
     }
 
 
-@app.post("/api/v1/scans/upload")
+@app.post(
+    "/api/v1/scans/upload",
+    response_model=ScanResponse,
+    summary="Scan Python dependencies",
+    description="Analyze a requirements.txt file for vulnerabilities, maintenance, license, and version health."
+)
 async def upload_requirements(file: UploadFile = File(...)):
 
     # Validate filename

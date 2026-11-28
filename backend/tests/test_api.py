@@ -94,22 +94,38 @@ def test_valid_requirements_upload():
         )
 
     assert response.status_code == 200
-    assert response.json() == mock_result
 
-    # Verify complete frontend response structure
     data = response.json()
 
-    assert "project_summary" in data
-    assert "health_summary" in data
-    assert "dependencies" in data
+    # Verify project summary
+    assert data["project_summary"] == mock_result["project_summary"]
 
-    assert "maintenance" in data["health_summary"]
-    assert "licenses" in data["health_summary"]
-    assert "versions" in data["health_summary"]
+    # Verify health summary
+    assert data["health_summary"] == mock_result["health_summary"]
 
+    # Verify dependency details
     assert len(data["dependencies"]) == 1
-    assert data["dependencies"][0]["name"] == "requests"
 
+    dependency = data["dependencies"][0]
+
+    assert dependency["name"] == "requests"
+    assert dependency["version"] == "2.19.1"
+    assert dependency["is_exact"] is True
+    assert dependency["scan_status"] == "COMPLETED"
+    assert dependency["vulnerable"] is False
+    assert dependency["vulnerability_count"] == 0
+
+    # Verify nested analysis results
+    assert dependency["risk"]["risk_level"] == "SAFE"
+    assert dependency["maintenance"]["maintenance_status"] == "ACTIVE"
+    assert dependency["license"]["category"] == "PERMISSIVE"
+    assert dependency["version_health"]["version_status"] == "UP_TO_DATE"
+
+    # Verify Pydantic-added default fields
+    assert "operator" in dependency
+    assert "version_constraint" in dependency
+
+    # Verify scan service was called correctly
     mock_scan.assert_awaited_once_with("requests==2.19.1")
 
 
