@@ -146,3 +146,55 @@ async def test_scan_github_repository_analysis_failure():
                 await scan_github_repository(repository_url)
 
             mock_scan.assert_awaited_once_with(requirements_text)
+
+@pytest.mark.asyncio
+async def test_scan_github_repository_rejects_non_string_requirements():
+    """Reject an unexpected non-string GitHub response."""
+
+    repository_url = "https://github.com/fastapi/fastapi"
+
+    with patch(
+        "app.services.repository_service.fetch_requirements_file",
+        new_callable=AsyncMock,
+        return_value=None,
+    ):
+        with pytest.raises(ValueError, match="invalid requirements.txt"):
+            await scan_github_repository(repository_url)
+
+
+@pytest.mark.asyncio
+async def test_scan_github_repository_rejects_empty_requirements():
+    """Reject empty or whitespace-only requirements content."""
+
+    repository_url = "https://github.com/fastapi/fastapi"
+
+    with patch(
+        "app.services.repository_service.fetch_requirements_file",
+        new_callable=AsyncMock,
+        return_value="   \n   ",
+    ):
+        with pytest.raises(ValueError, match="empty"):
+            await scan_github_repository(repository_url)
+
+
+@pytest.mark.asyncio
+async def test_scan_github_repository_rejects_invalid_analysis_response():
+    """Reject an invalid response from the analysis pipeline."""
+
+    repository_url = "https://github.com/fastapi/fastapi"
+
+    with patch(
+        "app.services.repository_service.fetch_requirements_file",
+        new_callable=AsyncMock,
+        return_value="fastapi==0.115.0",
+    ):
+        with patch(
+            "app.services.repository_service.scan_requirements",
+            new_callable=AsyncMock,
+            return_value=[],
+        ):
+            with pytest.raises(
+                RuntimeError,
+                match="invalid response",
+            ):
+                await scan_github_repository(repository_url)
