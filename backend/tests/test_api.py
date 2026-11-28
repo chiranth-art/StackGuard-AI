@@ -12,7 +12,7 @@ client = TestClient(app)
 
 
 def test_valid_requirements_upload():
-    """Test successful requirements.txt upload."""
+    """Test successful upload and complete frontend API response."""
 
     mock_result = {
         "project_summary": {
@@ -25,7 +25,55 @@ def test_valid_requirements_upload():
             "project_risk_score": 0,
             "project_risk_level": "SAFE"
         },
-        "dependencies": []
+        "health_summary": {
+            "maintenance": {
+                "active": 1,
+                "moderate": 0,
+                "low": 0,
+                "stale": 0,
+                "unknown": 0
+            },
+            "licenses": {
+                "permissive": 1,
+                "weak_copyleft": 0,
+                "copyleft": 0,
+                "public_domain": 0,
+                "unknown": 0
+            },
+            "versions": {
+                "up_to_date": 1,
+                "outdated": 0,
+                "ahead_of_pypi": 0,
+                "skipped": 0,
+                "unknown": 0,
+                "failed": 0
+            }
+        },
+        "dependencies": [
+            {
+                "name": "requests",
+                "version": "2.19.1",
+                "is_exact": True,
+                "scan_status": "COMPLETED",
+                "vulnerable": False,
+                "vulnerability_count": 0,
+                "vulnerabilities": [],
+                "risk": {
+                    "risk_score": 0,
+                    "risk_level": "SAFE",
+                    "reason": "No known vulnerabilities detected"
+                },
+                "maintenance": {
+                    "maintenance_status": "ACTIVE"
+                },
+                "license": {
+                    "category": "PERMISSIVE"
+                },
+                "version_health": {
+                    "version_status": "UP_TO_DATE"
+                }
+            }
+        ]
     }
 
     with patch(
@@ -47,6 +95,20 @@ def test_valid_requirements_upload():
 
     assert response.status_code == 200
     assert response.json() == mock_result
+
+    # Verify complete frontend response structure
+    data = response.json()
+
+    assert "project_summary" in data
+    assert "health_summary" in data
+    assert "dependencies" in data
+
+    assert "maintenance" in data["health_summary"]
+    assert "licenses" in data["health_summary"]
+    assert "versions" in data["health_summary"]
+
+    assert len(data["dependencies"]) == 1
+    assert data["dependencies"][0]["name"] == "requests"
 
     mock_scan.assert_awaited_once_with("requests==2.19.1")
 
@@ -133,7 +195,6 @@ def test_rejects_file_larger_than_one_mb():
     )
 
 
-
 def test_large_upload_reads_only_one_mb_plus_one_byte():
     """Verify that oversized uploads are rejected after a bounded read."""
 
@@ -157,4 +218,8 @@ def test_large_upload_reads_only_one_mb_plus_one_byte():
         )
 
     assert response.status_code == 413
+    assert response.json()["detail"] == (
+        "File size exceeds the 1 MB limit"
+    )
+
     assert read_sizes == [1024 * 1024 + 1]
