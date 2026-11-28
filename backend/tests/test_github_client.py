@@ -1,14 +1,19 @@
 
-import pytest
-
-from app.integrations.github_client import parse_github_repository_url
 import base64
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 import httpx
 
-from app.integrations.github_client import fetch_requirements_file
+from app.integrations.github_client import (
+    parse_github_repository_url,
+    fetch_requirements_file,
+)
 
+
+# --------------------------------------------------
+# GitHub repository URL validation tests
+# --------------------------------------------------
 
 def test_valid_github_repository_url():
     """Test parsing a valid GitHub repository URL."""
@@ -104,6 +109,10 @@ def test_rejects_invalid_repository_characters():
         )
 
 
+# --------------------------------------------------
+# GitHub requirements.txt retrieval tests
+# --------------------------------------------------
+
 @pytest.mark.asyncio
 async def test_fetch_requirements_file_success():
     """Test successful retrieval and decoding of requirements.txt."""
@@ -120,7 +129,7 @@ async def test_fetch_requirements_file_success():
         "type": "file",
         "size": len(content.encode("utf-8")),
         "encoding": "base64",
-        "content": encoded_content
+        "content": encoded_content,
     }
 
     mock_response.raise_for_status = MagicMock()
@@ -139,7 +148,6 @@ async def test_fetch_requirements_file_success():
         )
 
     assert result == content
-
     mock_client.get.assert_awaited_once()
 
 
@@ -153,7 +161,7 @@ async def test_fetch_requirements_file_rejects_oversized_file():
         "type": "file",
         "size": 1024 * 1024 + 1,
         "encoding": "base64",
-        "content": ""
+        "content": "",
     }
 
     mock_response.raise_for_status = MagicMock()
@@ -183,7 +191,7 @@ async def test_fetch_requirements_file_rejects_empty_file():
         "type": "file",
         "size": 0,
         "encoding": "base64",
-        "content": ""
+        "content": "",
     }
 
     mock_response.raise_for_status = MagicMock()
@@ -217,7 +225,7 @@ async def test_fetch_requirements_file_rejects_invalid_utf8():
         "type": "file",
         "size": 3,
         "encoding": "base64",
-        "content": encoded_content
+        "content": encoded_content,
     }
 
     mock_response.raise_for_status = MagicMock()
@@ -247,7 +255,7 @@ async def test_fetch_requirements_file_rejects_non_file():
         "type": "dir",
         "size": 0,
         "encoding": "none",
-        "content": ""
+        "content": "",
     }
 
     mock_response.raise_for_status = MagicMock()
@@ -262,6 +270,134 @@ async def test_fetch_requirements_file_rejects_non_file():
         mock_async_client.return_value.__aenter__.return_value = mock_client
 
         with pytest.raises(ValueError, match="regular file"):
+            await fetch_requirements_file(
+                "https://github.com/fastapi/fastapi"
+            )
+
+
+# --------------------------------------------------
+# Additional GitHub URL security tests
+# --------------------------------------------------
+
+@pytest.mark.parametrize(
+    "repository_url",
+    [
+        "https://github.com.evil.com/fastapi/fastapi",
+        "https://github.com/fastapi/repo%2Fmalicious",
+        "https://github.com/fastapi\\malicious/fastapi",
+        "https://github.com/../fastapi",
+        "",
+    ],
+)
+def test_rejects_malformed_or_suspicious_github_urls(repository_url):
+    """Reject malformed URLs and suspicious repository paths."""
+
+    with pytest.raises(ValueError):
+        parse_github_repository_url(repository_url)
+
+def test_rejects_non_string_repository_url():
+    """Reject repository URLs that are not strings."""
+
+    invalid_url = None
+
+    with pytest.raises(ValueError, match="must be a string"):
+        parse_github_repository_url(invalid_url)  # type: ignore[arg-type]
+
+# --------------------------------------------------
+# GitHub API response security tests
+# --------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_fetch_requirements_file_rejects_boolean_file_size():
+    """Reject Boolean values supplied as file sizes."""
+
+    mock_response = MagicMock()
+
+    mock_response.json.return_value = {
+        "type": "file",
+        "size": True,
+        "encoding": "base64",
+        "content": "",
+    }
+
+    mock_response.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+
+    with patch(
+        "app.integrations.github_client.httpx.AsyncClient"
+    ) as mock_async_client:
+
+        mock_async_client.return_value.__aenter__.return_value = mock_client
+
+        with pytest.raises(ValueError, match="Invalid requirements.txt file size"):
+            await fetch_requirements_file(
+                "https://github.com/fastapi/fastapi"
+            )
+
+
+@pytest.mark.asyncio
+async def test_fetch_requirements_file_rejects_size_mismatch():
+    """Reject content whose decoded size differs from GitHub's reported size."""
+
+    content = "fastapi==0.115.0"
+
+    encoded_content = base64.b64encode(
+        content.encode("utf-8")
+    ).decode("utf-8")
+
+    mock_response = MagicMock()
+
+    mock_response.json.return_value = {
+        "type": "file",
+        "size": 1,
+        "encoding": "base64",
+        "content": encoded_content,
+    }
+
+    mock_response.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+
+    with patch(
+        "app.integrations.github_client.httpx.AsyncClient"
+    ) as mock_async_client:
+
+        mock_async_client.return_value.__aenter__.return_value = mock_client
+
+        with pytest.raises(ValueError, match="does not match"):
+            await fetch_requirements_file(
+                "https://github.com/fastapi/fastapi"
+            )
+
+
+@pytest.mark.asyncio
+async def test_fetch_requirements_file_rejects_invalid_base64():
+    """Reject malformed Base64 content from GitHub."""
+
+    mock_response = MagicMock()
+
+    mock_response.json.return_value = {
+        "type": "file",
+        "size": 3,
+        "encoding": "base64",
+        "content": "%%%",
+    }
+
+    mock_response.raise_for_status = MagicMock()
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+
+    with patch(
+        "app.integrations.github_client.httpx.AsyncClient"
+    ) as mock_async_client:
+
+        mock_async_client.return_value.__aenter__.return_value = mock_client
+
+        with pytest.raises(ValueError, match="Base64"):
             await fetch_requirements_file(
                 "https://github.com/fastapi/fastapi"
             )
