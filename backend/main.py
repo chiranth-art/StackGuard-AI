@@ -25,6 +25,8 @@ app = FastAPI(
     ),
     version="1.0.0"
 )
+MAX_UPLOAD_FILE_SIZE = 1024 * 1024
+MAX_UPLOAD_REQUEST_SIZE = MAX_UPLOAD_FILE_SIZE + (64 * 1024)
 
 
 # --------------------------------------------------
@@ -63,7 +65,12 @@ def health_check():
     description=(
         "Analyze a requirements.txt file for vulnerabilities, "
         "maintenance, license, and version health."
-    )
+    ),
+    max_body_size=MAX_UPLOAD_REQUEST_SIZE,
+    form_limits={
+        "max_files": 1,
+        "max_fields": 1
+    }
 )
 async def upload_requirements(file: UploadFile = File(...)):
 
@@ -76,7 +83,7 @@ async def upload_requirements(file: UploadFile = File(...)):
             )
 
         # Set maximum upload size to 1 MB.
-        max_file_size = 1024 * 1024
+        max_file_size = MAX_UPLOAD_FILE_SIZE
 
         # Read at most 1 MB + 1 byte.
         file_content = await file.read(max_file_size + 1)
