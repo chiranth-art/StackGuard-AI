@@ -2,11 +2,13 @@
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 
 from starlette.datastructures import UploadFile
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from main import app
+from main import app, upload_requirements
 
 
 # Create FastAPI test client
@@ -127,9 +129,13 @@ def test_valid_requirements_upload():
 
     data = response.json()
 
+    # Verify project summary
     assert data["project_summary"] == mock_result["project_summary"]
+
+    # Verify health summary
     assert data["health_summary"] == mock_result["health_summary"]
 
+    # Verify dependency details
     assert len(data["dependencies"]) == 1
 
     dependency = data["dependencies"][0]
@@ -141,14 +147,17 @@ def test_valid_requirements_upload():
     assert dependency["vulnerable"] is False
     assert dependency["vulnerability_count"] == 0
 
+    # Verify nested analysis results
     assert dependency["risk"]["risk_level"] == "SAFE"
     assert dependency["maintenance"]["maintenance_status"] == "ACTIVE"
     assert dependency["license"]["category"] == "PERMISSIVE"
     assert dependency["version_health"]["version_status"] == "UP_TO_DATE"
 
+    # Verify Pydantic-added default fields
     assert "operator" in dependency
     assert "version_constraint" in dependency
 
+    # Verify scan service invocation
     mock_scan.assert_awaited_once_with("requests==2.19.1")
 
 
@@ -170,6 +179,21 @@ def test_rejects_incorrect_filename():
     assert response.json()["detail"] == (
         "Please upload a file named requirements.txt"
     )
+
+
+@pytest.mark.asyncio
+async def test_upload_closes_file_when_filename_is_invalid():
+    """Verify that uploaded files are closed after filename validation fails."""
+
+    mock_file = AsyncMock()
+    mock_file.filename = "packages.txt"
+
+    with pytest.raises(HTTPException) as exc_info:
+        await upload_requirements(mock_file)
+
+    assert exc_info.value.status_code == 400
+
+    mock_file.close.assert_awaited_once()
 
 
 def test_rejects_empty_file():
@@ -335,6 +359,7 @@ def test_successful_github_repository_scan():
 
     data = response.json()
 
+    # Verify repository information
     assert data["repository"]["owner"] == "fastapi"
     assert data["repository"]["name"] == "fastapi"
     assert data["repository"]["url"] == (
@@ -342,12 +367,15 @@ def test_successful_github_repository_scan():
     )
     assert data["repository"]["dependency_file"] == "requirements.txt"
 
+    # Verify project summary
     assert data["project_summary"]["total_dependencies"] == 1
     assert data["project_summary"]["project_risk_level"] == "SAFE"
 
+    # Verify dependency details
     assert len(data["dependencies"]) == 1
     assert data["dependencies"][0]["name"] == "requests"
 
+    # Verify service invocation
     mock_scan.assert_awaited_once()
 
 

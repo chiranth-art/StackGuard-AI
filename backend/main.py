@@ -67,29 +67,35 @@ def health_check():
 )
 async def upload_requirements(file: UploadFile = File(...)):
 
-    if file.filename != "requirements.txt":
-        raise HTTPException(
-            status_code=400,
-            detail="Please upload a file named requirements.txt"
-        )
-
     try:
+        # Validate uploaded filename.
+        if file.filename != "requirements.txt":
+            raise HTTPException(
+                status_code=400,
+                detail="Please upload a file named requirements.txt"
+            )
+
+        # Set maximum upload size to 1 MB.
         max_file_size = 1024 * 1024
 
+        # Read at most 1 MB + 1 byte.
         file_content = await file.read(max_file_size + 1)
 
+        # Validate file size.
         if len(file_content) > max_file_size:
             raise HTTPException(
                 status_code=413,
                 detail="File size exceeds the 1 MB limit"
             )
 
+        # Reject empty files.
         if not file_content.strip():
             raise HTTPException(
                 status_code=400,
                 detail="The uploaded requirements.txt file is empty"
             )
 
+        # Decode UTF-8 content.
         try:
             requirements_text = file_content.decode("utf-8")
 
@@ -99,11 +105,13 @@ async def upload_requirements(file: UploadFile = File(...)):
                 detail="File must contain valid UTF-8 text"
             )
 
+        # Run dependency analysis.
         result = await scan_requirements(requirements_text)
 
         return result
 
     finally:
+        # Always close the uploaded file.
         await file.close()
 
 
