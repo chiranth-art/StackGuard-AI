@@ -1,12 +1,14 @@
 
+import asyncio
+from io import BytesIO
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
-from starlette.datastructures import UploadFile
-from fastapi import HTTPException
+from fastapi import UploadFile, HTTPException
 from fastapi.testclient import TestClient
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from main import app, upload_requirements
 
@@ -175,6 +177,12 @@ def test_rejects_incorrect_filename():
         }
     )
 
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Please upload a file named requirements.txt"
+    )
+
+
 @pytest.mark.parametrize(
     "filename",
     [
@@ -210,11 +218,6 @@ def test_rejects_malicious_or_noncanonical_filenames(filename):
     )
 
     mock_scan.assert_not_awaited()
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == (
-        "Please upload a file named requirements.txt"
-    )
 
 
 @pytest.mark.asyncio
@@ -293,18 +296,17 @@ def test_rejects_file_larger_than_one_mb():
         "File size exceeds the 1 MB limit"
     )
 
-
 def test_large_upload_reads_only_one_mb_plus_one_byte():
     """Verify that oversized uploads are rejected after a bounded read."""
 
-    original_read = UploadFile.read
+    original_read = StarletteUploadFile.read
     read_sizes = []
 
     async def tracked_read(self, size=-1):
         read_sizes.append(size)
         return await original_read(self, size)
 
-    with patch.object(UploadFile, "read", tracked_read):
+    with patch.object(StarletteUploadFile, "read", tracked_read):
         response = client.post(
             "/api/v1/scans/upload",
             files={
@@ -369,9 +371,32 @@ def test_upload_handles_analysis_failure():
     assert "Analysis failed" not in response.text
 
 
+def test_upload_closes_file_when_analysis_fails():
+    """Ensure uploaded file is closed when dependency analysis raises an error."""
+
+    uploaded_file = UploadFile(
+        file=BytesIO(b"requests==2.32.0"),
+        filename="requirements.txt"
+    )
+
+    async def run_test():
+        with patch(
+            "main.scan_requirements",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("Analysis failed")
+        ):
+            with pytest.raises(RuntimeError, match="Analysis failed"):
+                await upload_requirements(uploaded_file)
+
+    asyncio.run(run_test())
+
+    assert uploaded_file.file.closed
+
+
 # --------------------------------------------------
 # GitHub repository scanning API tests
 # --------------------------------------------------
+
 
 def test_successful_github_repository_scan():
     """Test successful GitHub repository scanning."""
