@@ -3,7 +3,6 @@ import base64
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-import httpx
 
 from app.integrations.github_client import (
     parse_github_repository_url,
@@ -148,7 +147,25 @@ async def test_fetch_requirements_file_success():
         )
 
     assert result == content
+
+    # Verify the HTTP request happened exactly once.
     mock_client.get.assert_awaited_once()
+
+    # Verify redirects are disabled.
+    mock_async_client.assert_called_once_with(
+        timeout=15.0,
+        follow_redirects=False,
+    )
+
+    # Verify requests use only the fixed GitHub API endpoint.
+    mock_client.get.assert_awaited_once_with(
+        "https://api.github.com/repos/fastapi/fastapi/contents/requirements.txt",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "StackGuard-AI",
+        },
+    )
 
 
 @pytest.mark.asyncio
@@ -295,6 +312,7 @@ def test_rejects_malformed_or_suspicious_github_urls(repository_url):
     with pytest.raises(ValueError):
         parse_github_repository_url(repository_url)
 
+
 def test_rejects_non_string_repository_url():
     """Reject repository URLs that are not strings."""
 
@@ -302,6 +320,7 @@ def test_rejects_non_string_repository_url():
 
     with pytest.raises(ValueError, match="must be a string"):
         parse_github_repository_url(invalid_url)  # type: ignore[arg-type]
+
 
 # --------------------------------------------------
 # GitHub API response security tests
@@ -401,6 +420,7 @@ async def test_fetch_requirements_file_rejects_invalid_base64():
             await fetch_requirements_file(
                 "https://github.com/fastapi/fastapi"
             )
+
 
 # --------------------------------------------------
 # Additional GitHub client coverage tests
@@ -512,7 +532,7 @@ async def test_fetch_requirements_file_rejects_oversized_encoded_content():
         "type": "file",
         "size": 0,
         "encoding": "base64",
-        "content": "A" * (1400000),
+        "content": "A" * 1400000,
     }
     mock_response.raise_for_status = MagicMock()
 
@@ -560,3 +580,29 @@ async def test_fetch_requirements_file_rejects_oversized_decoded_content():
             await fetch_requirements_file(
                 "https://github.com/fastapi/fastapi"
             )
+
+
+# --------------------------------------------------
+# SSRF and untrusted host protection tests
+# --------------------------------------------------
+
+@pytest.mark.parametrize(
+    "repository_url",
+    [
+        "https://localhost/fastapi/fastapi",
+        "https://127.0.0.1/fastapi/fastapi",
+        "https://192.168.1.1/fastapi/fastapi",
+        "https://10.0.0.1/fastapi/fastapi",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/fastapi/fastapi",
+        "https://api.github.com/fastapi/fastapi",
+        "https://github.com./fastapi/fastapi",
+        "https://github.com:443/fastapi/fastapi",
+        "https://github.com@127.0.0.1/fastapi/fastapi",
+    ],
+)
+def test_rejects_local_private_and_untrusted_hosts(repository_url):
+    """Reject local, private, and non-canonical GitHub hosts."""
+
+    with pytest.raises(ValueError):
+        parse_github_repository_url(repository_url)
