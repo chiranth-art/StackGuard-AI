@@ -77,7 +77,10 @@ def classify_license(license_name: str) -> dict:
     Unknown licenses are not automatically considered unsafe.
     """
 
-    if not license_name or not license_name.strip():
+    if (
+        not isinstance(license_name, str)
+        or not license_name.strip()
+    ):
         return {
             "license": "UNKNOWN",
             "category": "UNKNOWN",
@@ -88,7 +91,9 @@ def classify_license(license_name: str) -> dict:
 
     normalized = license_name.upper().strip()
 
-    # Check specific identifiers before general identifiers
+    # Check specific identifiers before general identifiers.
+    # This prevents AGPL and LGPL from being classified as GPL.
+
     if "AGPL" in normalized:
         key = "AGPL"
 
@@ -98,7 +103,10 @@ def classify_license(license_name: str) -> dict:
     elif "GPL" in normalized:
         key = "GPL"
 
-    elif "MPL" in normalized:
+    elif (
+        "MPL" in normalized
+        or "MOZILLA PUBLIC LICENSE" in normalized
+    ):
         key = "MPL"
 
     elif "APACHE" in normalized:
@@ -125,7 +133,9 @@ def classify_license(license_name: str) -> dict:
             "category": "UNKNOWN",
             "risk_score": None,
             "risk_level": "UNKNOWN",
-            "description": "License requires manual identification and review"
+            "description": (
+                "License requires manual identification and review"
+            )
         }
 
     return {
@@ -134,10 +144,55 @@ def classify_license(license_name: str) -> dict:
     }
 
 
+def extract_license_from_pypi(data: object) -> str:
+    """
+    Extract license information from PyPI metadata.
+
+    PyPI may provide license information through:
+    1. info.license
+    2. info.classifiers
+    """
+
+    if not isinstance(data, dict):
+        return ""
+
+    info = data.get("info", {})
+
+    if not isinstance(info, dict):
+        return ""
+
+    license_name = info.get("license")
+
+    if isinstance(license_name, str) and license_name.strip():
+        return license_name
+
+    classifiers = info.get("classifiers", [])
+
+    if not isinstance(classifiers, list):
+        return ""
+
+    prefix = "License :: OSI Approved :: "
+
+    for classifier in classifiers:
+
+        if not isinstance(classifier, str):
+            continue
+
+        if classifier.startswith(prefix):
+            extracted_name = classifier[len(prefix):]
+
+            if extracted_name.strip():
+                return extracted_name
+
+    return ""
+
+
 async def analyze_license(package_name: str) -> dict:
     """
     Retrieve package license information from PyPI
     and calculate its license risk classification.
+
+    This is a heuristic classification, not legal advice.
     """
 
     try:
@@ -147,6 +202,7 @@ async def analyze_license(package_name: str) -> dict:
                 PYPI_API_URL.format(package_name=package_name)
             )
 
+            # Package does not exist on PyPI.
             if response.status_code == 404:
                 return {
                     "package": package_name,
@@ -154,25 +210,10 @@ async def analyze_license(package_name: str) -> dict:
                 }
 
             response.raise_for_status()
+
             data = response.json()
 
-        info = data.get("info", {})
-
-        # PyPI may provide license information in different fields
-        license_name = info.get("license")
-
-        if not license_name:
-            classifiers = info.get("classifiers", [])
-
-            for classifier in classifiers:
-                prefix = "License :: OSI Approved :: "
-
-                if classifier.startswith(prefix):
-                    license_name = classifier[len(prefix):]
-                    break
-
-        if not license_name:
-            license_name = ""
+        license_name = extract_license_from_pypi(data)
 
         result = classify_license(license_name)
 
@@ -181,7 +222,12 @@ async def analyze_license(package_name: str) -> dict:
             **result
         }
 
-    except httpx.HTTPError as exc:
+    except (
+        httpx.HTTPError,
+        ValueError,
+        TypeError
+    ) as exc:
+
         return {
             "package": package_name,
             "license": "UNKNOWN",
