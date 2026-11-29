@@ -148,3 +148,53 @@ async def test_scan_multiple_dependencies():
 
     assert summary["project_risk_score"] == 90
     assert summary["project_risk_level"] == "CRITICAL"
+
+@pytest.mark.asyncio
+async def test_scan_calculates_low_project_risk():
+    """Test that a project with a risk score below 30 is LOW."""
+
+    mock_scan_result = {
+        "package": "requests",
+        "version": "2.31.0",
+        "vulnerable": True,
+        "vulnerability_count": 1,
+        "vulnerabilities": [
+            {
+                "id": "GHSA-LOW-RISK",
+                "severity": "2.0"
+            }
+        ]
+    }
+
+    with (
+        patch(
+            "app.services.scan_service.scan_package",
+            new_callable=AsyncMock,
+            return_value=mock_scan_result
+        ),
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock,
+            return_value={"maintenance_status": "ACTIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock,
+            return_value={"category": "PERMISSIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_version",
+            new_callable=AsyncMock,
+            return_value={"version_status": "UP_TO_DATE"}
+        )
+    ):
+        result = await scan_requirements("requests==2.31.0")
+
+    summary = result["project_summary"]
+    dependency = result["dependencies"][0]
+
+    assert dependency["risk"]["risk_score"] == 20
+    assert dependency["risk"]["risk_level"] == "LOW"
+
+    assert summary["project_risk_score"] == 20
+    assert summary["project_risk_level"] == "LOW"

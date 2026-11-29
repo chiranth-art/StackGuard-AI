@@ -471,6 +471,8 @@ def test_github_scan_handles_connection_error():
     assert response.json()["detail"] == (
         "Unable to connect to GitHub"
     )
+
+
 def test_github_scan_hides_internal_errors():
     """Verify unexpected GitHub scanning errors are not exposed."""
 
@@ -492,7 +494,7 @@ def test_github_scan_hides_internal_errors():
         )
 
     assert response.status_code == 500
-    assert "Internal GitHub secret" not in response.text    
+    assert "Internal GitHub secret" not in response.text
 
 
 # --------------------------------------------------
@@ -587,6 +589,8 @@ def test_recommendation_endpoint_openapi_schema():
     ]["schema"]["$ref"] == (
         "#/components/schemas/RecommendationResponse"
     )
+
+
 def test_recommendation_endpoint_hides_internal_errors():
     """Verify recommendation errors do not expose internal details."""
 
@@ -605,4 +609,112 @@ def test_recommendation_endpoint_hides_internal_errors():
         )
 
     assert response.status_code == 500
-    assert "Internal recommendation secret" not in response.text    
+    assert "Internal recommendation secret" not in response.text
+
+
+# --------------------------------------------------
+# Home and health endpoint tests
+# --------------------------------------------------
+
+def test_home_endpoint():
+    """Test the home endpoint response."""
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "project": "StackGuard AI",
+        "message": "Welcome to StackGuard AI",
+        "status": "running"
+    }
+
+
+def test_health_check_endpoint():
+    """Test the backend health endpoint response."""
+
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "healthy",
+        "service": "StackGuard AI Backend"
+    }
+
+
+# --------------------------------------------------
+# GitHub HTTP status error handling tests
+# --------------------------------------------------
+
+def test_github_scan_handles_rate_limit_error():
+    """Test that GitHub API rate limiting returns HTTP 429."""
+
+    request = httpx.Request(
+        "GET",
+        "https://api.github.com/repos/fastapi/fastapi"
+    )
+
+    error_response = httpx.Response(
+        403,
+        headers={"X-RateLimit-Remaining": "0"},
+        request=request
+    )
+
+    github_error = httpx.HTTPStatusError(
+        "Rate limit exceeded",
+        request=request,
+        response=error_response
+    )
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=github_error
+    ):
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 429
+    assert response.json()["detail"] == (
+        "GitHub API rate limit exceeded. Please try again later."
+    )
+
+
+def test_github_scan_handles_other_http_status_errors():
+    """Test that unexpected GitHub HTTP errors return HTTP 502."""
+
+    request = httpx.Request(
+        "GET",
+        "https://api.github.com/repos/fastapi/fastapi"
+    )
+
+    error_response = httpx.Response(
+        500,
+        request=request
+    )
+
+    github_error = httpx.HTTPStatusError(
+        "GitHub server error",
+        request=request,
+        response=error_response
+    )
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=github_error
+    ):
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == (
+        "Unable to retrieve repository data from GitHub"
+    )
