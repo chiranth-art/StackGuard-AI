@@ -175,6 +175,42 @@ def test_rejects_incorrect_filename():
         }
     )
 
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "../requirements.txt",
+        "../../requirements.txt",
+        "/tmp/requirements.txt",
+        "requirements.txt.exe",
+        "REQUIREMENTS.TXT",
+    ],
+)
+def test_rejects_malicious_or_noncanonical_filenames(filename):
+    """Reject path traversal and noncanonical uploaded filenames."""
+
+    with patch(
+        "main.scan_requirements",
+        new_callable=AsyncMock,
+    ) as mock_scan:
+
+        response = client.post(
+            "/api/v1/scans/upload",
+            files={
+                "file": (
+                    filename,
+                    b"requests==2.32.0",
+                    "text/plain",
+                )
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Please upload a file named requirements.txt"
+    )
+
+    mock_scan.assert_not_awaited()
+
     assert response.status_code == 400
     assert response.json()["detail"] == (
         "Please upload a file named requirements.txt"
