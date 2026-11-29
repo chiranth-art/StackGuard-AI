@@ -737,3 +737,290 @@ def test_github_scan_handles_other_http_status_errors():
     assert response.json()["detail"] == (
         "Unable to retrieve repository data from GitHub"
     )
+
+def test_upload_runs_real_dependency_scanning_pipeline():
+    """Test requirements upload through the real scanning pipeline."""
+
+    osv_result = {
+        "package": "requests",
+        "version": "2.31.0",
+        "vulnerable": True,
+        "vulnerability_count": 1,
+        "vulnerabilities": [
+            {
+                "id": "GHSA-INTEGRATION-TEST",
+                "severity": "9.0"
+            }
+        ]
+    }
+
+    with (
+        patch(
+            "app.services.scan_service.scan_package",
+            new_callable=AsyncMock,
+            return_value=osv_result
+        ) as mock_osv,
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock,
+            return_value={"maintenance_status": "ACTIVE"}
+        ) as mock_maintenance,
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock,
+            return_value={"category": "PERMISSIVE"}
+        ) as mock_license,
+        patch(
+            "app.services.scan_service.analyze_version",
+            new_callable=AsyncMock,
+            return_value={"version_status": "UP_TO_DATE"}
+        ) as mock_version
+    ):
+
+        response = client.post(
+            "/api/v1/scans/upload",
+            files={
+                "file": (
+                    "requirements.txt",
+                    b"requests==2.31.0",
+                    "text/plain"
+                )
+            }
+        )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    # Verify project-level scanning results.
+    summary = data["project_summary"]
+
+    assert summary["total_dependencies"] == 1
+    assert summary["scanned_dependencies"] == 1
+    assert summary["vulnerable_packages"] == 1
+    assert summary["total_vulnerabilities"] == 1
+    assert summary["project_risk_score"] == 90
+    assert summary["project_risk_level"] == "CRITICAL"
+
+    # Verify the actual dependency result.
+    assert len(data["dependencies"]) == 1
+
+    dependency = data["dependencies"][0]
+
+    assert dependency["name"] == "requests"
+    assert dependency["version"] == "2.31.0"
+    assert dependency["scan_status"] == "COMPLETED"
+    assert dependency["vulnerable"] is True
+
+    # Verify nested analyzer results.
+    assert dependency["risk"]["risk_level"] == "CRITICAL"
+    assert dependency["maintenance"]["maintenance_status"] == "ACTIVE"
+    assert dependency["license"]["category"] == "PERMISSIVE"
+    assert dependency["version_health"]["version_status"] == "UP_TO_DATE"
+
+    # Verify external analyzer boundaries were called.
+    mock_osv.assert_awaited_once_with("requests", "2.31.0")
+    mock_maintenance.assert_awaited_once_with("requests")
+    mock_license.assert_awaited_once_with("requests")
+    mock_version.assert_awaited_once_with("requests", "2.31.0")
+
+def test_upload_runs_multiple_dependency_integration_pipeline():
+    """Test the real scanning pipeline with multiple dependencies."""
+
+    osv_results = [
+        {
+            "package": "requests",
+            "version": "2.31.0",
+            "vulnerable": True,
+            "vulnerability_count": 1,
+            "vulnerabilities": [
+                {
+                    "id": "GHSA-TEST-1234",
+                    "severity": "9.0"
+                }
+            ]
+        },
+        {
+            "package": "numpy",
+            "version": "1.26.4",
+            "vulnerable": False,
+            "vulnerability_count": 0,
+            "vulnerabilities": []
+        }
+    ]
+
+    with (
+        patch(
+            "app.services.scan_service.scan_package",
+            new_callable=AsyncMock,
+            side_effect=osv_results
+        ) as mock_osv,
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock,
+            return_value={"maintenance_status": "ACTIVE"}
+        ) as mock_maintenance,
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock,
+            return_value={"category": "PERMISSIVE"}
+        ) as mock_license,
+        patch(
+            "app.services.scan_service.analyze_version",
+            new_callable=AsyncMock,
+            return_value={"version_status": "UP_TO_DATE"}
+        ) as mock_version
+    ):
+
+        response = client.post(
+            "/api/v1/scans/upload",
+            files={
+                "file": (
+                    "requirements.txt",
+                    b"requests==2.31.0\nnumpy==1.26.4\nflask>=2.0",
+                    "text/plain"
+                )
+            }
+        )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    # Verify project summary.
+    summary = data["project_summary"]
+
+    assert summary["total_dependencies"] == 3
+    assert summary["scanned_dependencies"] == 2
+    assert summary["skipped_dependencies"] == 1
+    assert summary["failed_scans"] == 0
+    assert summary["vulnerable_packages"] == 1
+    assert summary["total_vulnerabilities"] == 1
+    assert summary["project_risk_score"] == 90
+    assert summary["project_risk_level"] == "CRITICAL"
+
+    # Verify all three dependencies.
+    dependencies = {
+        dependency["name"]: dependency
+        for dependency in data["dependencies"]
+    }
+
+    assert set(dependencies) == {"requests", "numpy", "flask"}
+
+    # Vulnerable exact dependency.
+    assert dependencies["requests"]["vulnerable"] is True
+    assert dependencies["requests"]["risk"]["risk_level"] == "CRITICAL"
+
+    # Safe exact dependency.
+    assert dependencies["numpy"]["vulnerable"] is False
+    assert dependencies["numpy"]["risk"]["risk_level"] == "SAFE"
+
+    # Unpinned dependency.
+    assert dependencies["flask"]["scan_status"] == (
+        "SKIPPED_VERSION_NOT_EXACT"
+    )
+    assert dependencies["flask"]["risk"]["risk_level"] == "UNKNOWN"
+
+    # Verify health summaries.
+    health = data["health_summary"]
+
+    assert health["maintenance"]["active"] == 3
+    assert health["licenses"]["permissive"] == 3
+    assert health["versions"]["up_to_date"] == 2
+    assert health["versions"]["skipped"] == 1
+
+    # Two exact dependencies should reach OSV and version analysis.
+    assert mock_osv.await_count == 2
+    assert mock_version.await_count == 2
+
+    # All three dependencies should receive maintenance and license analysis.
+    assert mock_maintenance.await_count == 3
+    assert mock_license.await_count == 3
+def test_upload_continues_when_osv_fails_for_one_dependency():
+    """Test that one OSV failure does not interrupt other dependency scans."""
+
+    osv_results = [
+        {
+            "package": "requests",
+            "version": "2.31.0",
+            "vulnerable": True,
+            "vulnerability_count": 1,
+            "vulnerabilities": [
+                {
+                    "id": "GHSA-TEST-1234",
+                    "severity": "9.0"
+                }
+            ]
+        },
+        RuntimeError("OSV API temporarily unavailable")
+    ]
+
+    with (
+        patch(
+            "app.services.scan_service.scan_package",
+            new_callable=AsyncMock,
+            side_effect=osv_results
+        ) as mock_osv,
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock,
+            return_value={"maintenance_status": "ACTIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock,
+            return_value={"category": "PERMISSIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_version",
+            new_callable=AsyncMock,
+            return_value={"version_status": "UP_TO_DATE"}
+        )
+    ):
+        response = client.post(
+            "/api/v1/scans/upload",
+            files={
+                "file": (
+                    "requirements.txt",
+                    b"requests==2.31.0\nnumpy==1.26.4\nflask>=2.0",
+                    "text/plain"
+                )
+            }
+        )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    summary = data["project_summary"]
+
+    assert summary["total_dependencies"] == 3
+    assert summary["scanned_dependencies"] == 1
+    assert summary["skipped_dependencies"] == 1
+    assert summary["failed_scans"] == 1
+    assert summary["vulnerable_packages"] == 1
+    assert summary["total_vulnerabilities"] == 1
+    assert summary["project_risk_score"] == 90
+    assert summary["project_risk_level"] == "CRITICAL"
+
+    dependencies = {
+        dependency["name"]: dependency
+        for dependency in data["dependencies"]
+    }
+
+    # requests: successfully scanned and vulnerable.
+    assert dependencies["requests"]["scan_status"] == "COMPLETED"
+    assert dependencies["requests"]["vulnerable"] is True
+    assert dependencies["requests"]["risk"]["risk_level"] == "CRITICAL"
+
+    # numpy: OSV failed, but the API continued processing.
+    assert dependencies["numpy"]["scan_status"] == "FAILED"
+    assert dependencies["numpy"]["vulnerable"] is None
+    assert dependencies["numpy"]["risk"]["risk_level"] == "UNKNOWN"
+
+    # flask: version is not exact, so vulnerability scanning was skipped.
+    assert dependencies["flask"]["scan_status"] == (
+        "SKIPPED_VERSION_NOT_EXACT"
+    )
+
+    assert mock_osv.await_count == 2
