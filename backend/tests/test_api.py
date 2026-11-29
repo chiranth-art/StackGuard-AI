@@ -405,6 +405,25 @@ def test_github_scan_rejects_non_github_url():
     mock_scan.assert_awaited_once()
 
 
+def test_github_scan_rejects_invalid_url_format():
+    """Test rejection of malformed repository URLs."""
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock
+    ) as mock_scan:
+
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "not-a-valid-url"
+            }
+        )
+
+    assert response.status_code == 422
+    mock_scan.assert_not_awaited()
+
+
 def test_github_scan_handles_missing_repository():
     """Test handling of a missing repository or requirements file."""
 
