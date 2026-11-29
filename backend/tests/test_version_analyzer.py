@@ -173,6 +173,54 @@ async def test_latest_stable_version_is_selected():
 
 
 @pytest.mark.asyncio
+async def test_invalid_latest_version():
+    """Test handling of an invalid latest version returned by PyPI."""
+
+    response = create_response({
+        "info": {"version": "invalid-version"},
+        "releases": {}
+    })
+
+    mock_client = create_mock_client(response)
+
+    with patch(
+        "app.analyzers.version_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await analyze_version("example", "1.0.0")
+
+    assert result["version_status"] == "UNKNOWN"
+    assert result["reason"] == (
+        "PyPI returned an invalid latest version"
+    )
+
+
+@pytest.mark.asyncio
+async def test_invalid_version_in_release_list():
+    """Test skipping invalid versions in the PyPI release list."""
+
+    response = create_response({
+        "info": {"version": "2.0.0"},
+        "releases": {
+            "invalid-version": [],
+            "1.0.0": [],
+            "2.0.0": []
+        }
+    })
+
+    mock_client = create_mock_client(response)
+
+    with patch(
+        "app.analyzers.version_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await analyze_version("example", "1.0.0")
+
+    assert result["latest_version"] == "2.0.0"
+    assert result["version_status"] == "OUTDATED"
+
+
+@pytest.mark.asyncio
 async def test_pypi_connection_error():
     """Test handling of PyPI connection failures."""
 
