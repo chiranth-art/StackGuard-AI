@@ -155,3 +155,366 @@ async def test_one_analyzer_failure_does_not_stop_other_analyses():
     assert dependency["license"]["category"] == "PERMISSIVE"
     assert dependency["version_health"]["version_status"] == "UP_TO_DATE"
     assert dependency["scan_status"] == "COMPLETED"
+
+@pytest.mark.asyncio
+async def test_project_summary_with_multiple_dependencies():
+    """Project summary should aggregate vulnerability and risk results."""
+
+    def mock_osv_result(package, version, vulnerabilities):
+        return {
+            "package": package,
+            "version": version,
+            "vulnerable": bool(vulnerabilities),
+            "vulnerability_count": len(vulnerabilities),
+            "vulnerabilities": vulnerabilities
+        }
+
+    async def mock_scan_package(package, version):
+        if package == "requests":
+            return mock_osv_result(
+                package,
+                version,
+                [{"id": "CVE-2025-0001", "severity": "6.5"}]
+            )
+
+        return mock_osv_result(
+            package,
+            version,
+            [
+                {"id": "CVE-2025-0002", "severity": "9.0"},
+                {"id": "CVE-2025-0003", "severity": "7.5"}
+            ]
+        )
+
+    with (
+        patch(
+            "app.services.scan_service.scan_package",
+            new_callable=AsyncMock,
+            side_effect=mock_scan_package
+        ),
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock,
+            return_value={"maintenance_status": "ACTIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock,
+            return_value={"category": "PERMISSIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_version",
+            new_callable=AsyncMock,
+            return_value={"version_status": "UP_TO_DATE"}
+        )
+    ):
+        result = await scan_requirements(
+            "requests==2.31.0\nurllib3==2.2.0"
+        )
+
+    summary = result["project_summary"]
+
+    assert summary["total_dependencies"] == 2
+    assert summary["scanned_dependencies"] == 2
+    assert summary["skipped_dependencies"] == 0
+    assert summary["failed_scans"] == 0
+
+    assert summary["vulnerable_packages"] == 2
+    assert summary["total_vulnerabilities"] == 3
+
+    assert summary["project_risk_score"] == 95
+    assert summary["project_risk_level"] == "CRITICAL"
+
+    assert len(result["dependencies"]) == 2
+
+@pytest.mark.asyncio
+async def test_project_summary_when_one_vulnerability_scan_fails():
+    """A failed vulnerability scan should not count as a successful scan."""
+
+    async def mock_scan_package(package, version):
+        if package == "requests":
+            raise RuntimeError("OSV API unavailable")
+
+        return {
+            "package": package,
+            "version": version,
+            "vulnerable": False,
+            "vulnerability_count": 0,
+            "vulnerabilities": []
+        }
+
+    with (
+        patch(
+            "app.services.scan_service.scan_package",
+            new_callable=AsyncMock,
+            side_effect=mock_scan_package
+        ),
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock,
+            return_value={"maintenance_status": "ACTIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock,
+            return_value={"category": "PERMISSIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_version",
+            new_callable=AsyncMock,
+            return_value={"version_status": "UP_TO_DATE"}
+        )
+    ):
+        result = await scan_requirements(
+            "requests==2.31.0\nurllib3==2.2.0"
+        )
+
+    summary = result["project_summary"]
+
+    assert summary["total_dependencies"] == 2
+    assert summary["scanned_dependencies"] == 1
+    assert summary["failed_scans"] == 1
+    assert summary["vulnerable_packages"] == 0
+    assert summary["total_vulnerabilities"] == 0
+
+    assert summary["project_risk_score"] == 0
+    assert summary["project_risk_level"] == "SAFE"
+
+    failed_dependency = result["dependencies"][0]
+
+    assert failed_dependency["scan_status"] == "FAILED"
+    assert failed_dependency["risk"]["risk_score"] is None
+    assert failed_dependency["risk"]["risk_level"] == "UNKNOWN"
+
+@pytest.mark.asyncio
+async def test_project_health_summary_with_mixed_dependencies():
+    """Health summaries should aggregate statuses across dependencies."""
+
+    async def mock_maintenance(package):
+        statuses = {
+            "requests": "ACTIVE",
+            "urllib3": "STALE",
+            "numpy": "MODERATE"
+        }
+        return {"maintenance_status": statuses[package]}
+
+    async def mock_license(package):
+        categories = {
+            "requests": "PERMISSIVE",
+            "urllib3": "WEAK_COPYLEFT",
+            "numpy": "UNKNOWN"
+        }
+        return {"category": categories[package]}
+
+    async def mock_version(package, version):
+        statuses = {
+            "requests": "UP_TO_DATE",
+            "urllib3": "OUTDATED"
+        }
+        return {"version_status": statuses[package]}
+
+    with (
+        patch(
+            "app.services.scan_service.scan_package",
+            new_callable=AsyncMock,
+            return_value={
+                "vulnerable": False,
+                "vulnerability_count": 0,
+                "vulnerabilities": []
+            }
+        ),
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock,
+            side_effect=mock_maintenance
+        ),
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock,
+            side_effect=mock_license
+        ),
+        patch(
+            "app.services.scan_service.analyze_version",
+            new_callable=AsyncMock,
+            side_effect=mock_version
+        )
+    ):
+        result = await scan_requirements(
+            "requests==2.31.0\n"
+            "urllib3==2.2.0\n"
+            "numpy>=1.20"
+        )
+
+    summary = result["project_summary"]
+    health = result["health_summary"]
+
+    assert summary["total_dependencies"] == 3
+    assert summary["scanned_dependencies"] == 2
+    assert summary["skipped_dependencies"] == 1
+
+    assert health["maintenance"] == {
+        "active": 1,
+        "moderate": 1,
+        "low": 0,
+        "stale": 1,
+        "unknown": 0
+    }
+
+    assert health["licenses"] == {
+        "permissive": 1,
+        "weak_copyleft": 1,
+        "copyleft": 0,
+        "public_domain": 0,
+        "unknown": 1
+    }
+
+    assert health["versions"] == {
+        "up_to_date": 1,
+        "outdated": 1,
+        "ahead_of_pypi": 0,
+        "skipped": 1,
+        "unknown": 0,
+        "failed": 0
+    }
+
+@pytest.mark.asyncio
+async def test_project_summary_when_all_dependencies_are_unpinned():
+    """Project risk should be UNKNOWN when no vulnerability scans run."""
+
+    with (
+        patch(
+            "app.services.scan_service.scan_package",
+            new_callable=AsyncMock
+        ) as mock_scan,
+        patch(
+            "app.services.scan_service.analyze_version",
+            new_callable=AsyncMock
+        ) as mock_version,
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock,
+            return_value={"maintenance_status": "ACTIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock,
+            return_value={"category": "PERMISSIVE"}
+        )
+    ):
+        result = await scan_requirements(
+            "requests>=2.0\nnumpy>=1.20"
+        )
+
+    summary = result["project_summary"]
+    health = result["health_summary"]
+
+    mock_scan.assert_not_awaited()
+    mock_version.assert_not_awaited()
+
+    assert summary["total_dependencies"] == 2
+    assert summary["scanned_dependencies"] == 0
+    assert summary["skipped_dependencies"] == 2
+    assert summary["failed_scans"] == 0
+
+    assert summary["project_risk_score"] is None
+    assert summary["project_risk_level"] == "UNKNOWN"
+
+    assert health["versions"]["skipped"] == 2
+
+    for dependency in result["dependencies"]:
+        assert dependency["scan_status"] == "SKIPPED_VERSION_NOT_EXACT"
+        assert dependency["risk"]["risk_level"] == "UNKNOWN"
+
+@pytest.mark.asyncio
+async def test_empty_requirements_returns_empty_project_summary():
+    """An empty requirements file should return empty summaries."""
+
+    with (
+        patch(
+            "app.services.scan_service.scan_package",
+            new_callable=AsyncMock
+        ) as mock_scan,
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock
+        ) as mock_maintenance,
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock
+        ) as mock_license,
+        patch(
+            "app.services.scan_service.analyze_version",
+            new_callable=AsyncMock
+        ) as mock_version
+    ):
+        result = await scan_requirements("")
+
+    summary = result["project_summary"]
+    health = result["health_summary"]
+
+    mock_scan.assert_not_awaited()
+    mock_maintenance.assert_not_awaited()
+    mock_license.assert_not_awaited()
+    mock_version.assert_not_awaited()
+
+    assert summary["total_dependencies"] == 0
+    assert summary["scanned_dependencies"] == 0
+    assert summary["skipped_dependencies"] == 0
+    assert summary["failed_scans"] == 0
+    assert summary["vulnerable_packages"] == 0
+    assert summary["total_vulnerabilities"] == 0
+
+    assert summary["project_risk_score"] is None
+    assert summary["project_risk_level"] == "UNKNOWN"
+
+    assert result["dependencies"] == []
+
+    assert health["maintenance"]["unknown"] == 0
+    assert health["licenses"]["unknown"] == 0
+    assert health["versions"]["unknown"] == 0
+
+@pytest.mark.asyncio
+async def test_project_summary_when_all_vulnerability_scans_fail():
+    """Project risk should be UNKNOWN when every vulnerability scan fails."""
+
+    with (
+        patch(
+            "app.services.scan_service.scan_package",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("OSV API unavailable")
+        ),
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock,
+            return_value={"maintenance_status": "ACTIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock,
+            return_value={"category": "PERMISSIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_version",
+            new_callable=AsyncMock,
+            return_value={"version_status": "UP_TO_DATE"}
+        )
+    ):
+        result = await scan_requirements(
+            "requests==2.31.0\nurllib3==2.2.0"
+        )
+
+    summary = result["project_summary"]
+
+    assert summary["total_dependencies"] == 2
+    assert summary["scanned_dependencies"] == 0
+    assert summary["failed_scans"] == 2
+    assert summary["vulnerable_packages"] == 0
+    assert summary["total_vulnerabilities"] == 0
+
+    assert summary["project_risk_score"] is None
+    assert summary["project_risk_level"] == "UNKNOWN"
+
+    for dependency in result["dependencies"]:
+        assert dependency["scan_status"] == "FAILED"
+        assert dependency["risk"]["risk_score"] is None
+        assert dependency["risk"]["risk_level"] == "UNKNOWN"
