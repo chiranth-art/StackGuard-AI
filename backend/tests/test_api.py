@@ -471,6 +471,28 @@ def test_github_scan_handles_connection_error():
     assert response.json()["detail"] == (
         "Unable to connect to GitHub"
     )
+def test_github_scan_hides_internal_errors():
+    """Verify unexpected GitHub scanning errors are not exposed."""
+
+    test_client = TestClient(
+        app,
+        raise_server_exceptions=False
+    )
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("Internal GitHub secret")
+    ):
+        response = test_client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 500
+    assert "Internal GitHub secret" not in response.text    
 
 
 # --------------------------------------------------
@@ -565,3 +587,22 @@ def test_recommendation_endpoint_openapi_schema():
     ]["schema"]["$ref"] == (
         "#/components/schemas/RecommendationResponse"
     )
+def test_recommendation_endpoint_hides_internal_errors():
+    """Verify recommendation errors do not expose internal details."""
+
+    test_client = TestClient(
+        app,
+        raise_server_exceptions=False
+    )
+
+    with patch(
+        "main.build_recommendations",
+        side_effect=RuntimeError("Internal recommendation secret")
+    ):
+        response = test_client.post(
+            "/api/v1/recommendations",
+            json=sample_scan_result()
+        )
+
+    assert response.status_code == 500
+    assert "Internal recommendation secret" not in response.text    
