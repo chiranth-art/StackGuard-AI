@@ -197,3 +197,89 @@ async def test_handles_malformed_vulnerability_fields():
 
     assert "invalid vulnerability entry" in result["error"]
     assert result["vulnerable"] is None
+
+@pytest.mark.parametrize(
+    "package_name, version, expected_error",
+    [
+        (123, "1.0.0", "Package name must be a string"),
+        ("requests", 123, "Package version must be a string"),
+        (
+            "a" * 201,
+            "1.0.0",
+            "Package name exceeds the maximum allowed length",
+        ),
+        (
+            "requests",
+            "1" * 129,
+            "Package version exceeds the maximum allowed length",
+        ),
+        (
+            "requests",
+            "1.0.0\ninvalid",
+            "Package version contains invalid characters",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_rejects_invalid_package_input_types_and_lengths(
+    package_name,
+    version,
+    expected_error,
+):
+    result = await scan_package(package_name, version)
+
+    assert result["error"] == expected_error
+    assert result["vulnerable"] is None
+    assert result["vulnerabilities"] == []
+
+
+@pytest.mark.asyncio
+async def test_handles_non_dictionary_severity_item():
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "vulns": [
+            {
+                "id": "GHSA-TEST",
+                "severity": ["invalid-severity"],
+                "references": [],
+            }
+        ]
+    }
+    mock_response.raise_for_status.return_value = None
+
+    mock_client = create_mock_client(response=mock_response)
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client,
+    ):
+        result = await scan_package("requests", "2.31.0")
+
+    assert result["vulnerable"] is True
+    assert result["vulnerabilities"][0]["severity"] == "UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_handles_non_dictionary_reference_item():
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "vulns": [
+            {
+                "id": "GHSA-TEST",
+                "severity": [],
+                "references": ["invalid-reference"],
+            }
+        ]
+    }
+    mock_response.raise_for_status.return_value = None
+
+    mock_client = create_mock_client(response=mock_response)
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client,
+    ):
+        result = await scan_package("requests", "2.31.0")
+
+    assert result["vulnerable"] is True
+    assert result["vulnerabilities"][0]["references"] == []
