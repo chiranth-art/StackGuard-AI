@@ -112,3 +112,150 @@ async def test_pypi_connection_error():
     assert result["maintenance_status"] == "UNKNOWN"
     assert result["maintenance_score"] is None
     assert "PyPI request failed" in result["reason"]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "days_ago, expected_status, expected_score",
+    [
+        (200, "MODERATE", 75),
+        (500, "LOW", 50),
+        (800, "STALE", 20),
+    ],
+)
+async def test_maintenance_status_by_release_age(
+    days_ago,
+    expected_status,
+    expected_score
+):
+    """Test maintenance classifications for older releases."""
+
+    release_date = (
+        datetime.now(timezone.utc) - timedelta(days=days_ago)
+    ).isoformat()
+
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "info": {},
+        "releases": {
+            "1.0.0": [
+                {"upload_time_iso_8601": release_date}
+            ]
+        }
+    }
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+    mock_client.__aenter__.return_value = mock_client
+
+    with patch(
+        "app.analyzers.maintenance_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await analyze_maintenance("example-package")
+
+    assert result["maintenance_status"] == expected_status
+    assert result["maintenance_score"] == expected_score
+
+
+@pytest.mark.asyncio
+async def test_release_dates_missing_and_invalid():
+    """Test handling of missing and malformed release timestamps."""
+
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "info": {},
+        "releases": {
+            "1.0.0": [
+                {},
+                {"upload_time_iso_8601": "invalid-date"}
+            ]
+        }
+    }
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+    mock_client.__aenter__.return_value = mock_client
+
+    with patch(
+        "app.analyzers.maintenance_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await analyze_maintenance("example-package")
+
+    assert result["maintenance_status"] == "UNKNOWN"
+    assert result["maintenance_score"] is None
+    assert result["reason"] == "No valid release dates available"
+
+
+@pytest.mark.asyncio
+async def test_release_timestamp_without_timezone():
+    """Test that timestamps without timezone information use UTC."""
+
+    release_date = (
+        datetime.now(timezone.utc) - timedelta(days=5)
+    ).strftime("%Y-%m-%dT%H:%M:%S")
+
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "info": {},
+        "releases": {
+            "1.0.0": [
+                {"upload_time_iso_8601": release_date}
+            ]
+        }
+    }
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+    mock_client.__aenter__.return_value = mock_client
+
+    with patch(
+        "app.analyzers.maintenance_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await analyze_maintenance("example-package")
+
+    assert result["maintenance_status"] == "ACTIVE"
+    assert "+00:00" in result["last_release"]
+
+
+@pytest.mark.asyncio
+async def test_pypi_http_status_error():
+    """Test handling of HTTP errors returned by PyPI."""
+
+    request = httpx.Request(
+        "GET",
+        "https://pypi.org/pypi/example-package/json"
+    )
+
+    response = httpx.Response(
+        500,
+        request=request
+    )
+
+    mock_response = MagicMock()
+    mock_response.status_code = 500
+    mock_response.raise_for_status.side_effect = (
+        httpx.HTTPStatusError(
+            "PyPI server error",
+            request=request,
+            response=response
+        )
+    )
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+    mock_client.__aenter__.return_value = mock_client
+
+    with patch(
+        "app.analyzers.maintenance_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await analyze_maintenance("example-package")
+
+    assert result["maintenance_status"] == "UNKNOWN"
+    assert result["maintenance_score"] is None
+    assert "PyPI request failed" in result["reason"]
