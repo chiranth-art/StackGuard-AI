@@ -97,3 +97,34 @@ def test_remove_inline_comments():
     assert len(result) == 1
     assert result[0]["name"] == "requests"
     assert result[0]["version"] == "2.31.0"
+def test_parse_environment_marker():
+    """Test removing environment markers."""
+
+    result = parse_requirements(
+        "requests>=2.0; python_version >= '3.10'"
+    )
+
+    assert len(result) == 1
+    assert result[0]["name"] == "requests"
+    assert result[0]["operator"] == ">="
+    assert result[0]["version"] == "2.0"
+
+
+def test_skip_empty_environment_marker():
+    """Test skipping entries containing only an environment marker."""
+
+    result = parse_requirements(
+        "; python_version >= '3.10'"
+    )
+
+    assert result == []
+
+
+def test_skip_invalid_package_entry():
+    """Test skipping invalid package entries."""
+
+    result = parse_requirements(
+        "!!!invalid-package-entry"
+    )
+
+    assert result == []
