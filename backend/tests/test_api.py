@@ -1,4 +1,5 @@
-
+import uuid
+import logging
 import asyncio
 from io import BytesIO
 from unittest.mock import AsyncMock, patch
@@ -1085,3 +1086,72 @@ def test_upload_continues_when_osv_fails_for_one_dependency():
     )
 
     assert mock_osv.await_count == 2
+
+# --------------------------------------------------
+# Request tracking and logging tests
+# --------------------------------------------------
+
+def test_request_returns_unique_request_ids():
+    """Verify every request receives a unique valid UUID."""
+
+    first_response = client.get("/health")
+    second_response = client.get("/health")
+
+    first_request_id = first_response.headers.get("X-Request-ID")
+    second_request_id = second_response.headers.get("X-Request-ID")
+
+    assert first_response.status_code == 200
+    assert second_response.status_code == 200
+
+    assert first_request_id is not None
+    assert second_request_id is not None
+
+    # Verify both values are valid UUIDs.
+    uuid.UUID(first_request_id)
+    uuid.UUID(second_request_id)
+
+    # Each request must receive a different ID.
+    assert first_request_id != second_request_id
+
+
+def test_request_id_is_returned_for_error_responses():
+    """Verify request IDs are also returned for HTTP error responses."""
+
+    response = client.get("/route-that-does-not-exist")
+
+    assert response.status_code == 404
+    assert response.headers.get("X-Request-ID") is not None
+
+    # Verify the request ID is a valid UUID.
+    uuid.UUID(response.headers["X-Request-ID"])
+
+
+def test_request_logs_contain_tracking_information(caplog):
+    """Verify request logs contain required structured information."""
+
+    with caplog.at_level(
+        logging.INFO,
+        logger="stackguard.api"
+    ):
+        response = client.get("/health")
+
+    assert response.status_code == 200
+
+    request_id = response.headers["X-Request-ID"]
+
+    request_logs = [
+        record for record in caplog.records
+        if record.name == "stackguard.api"
+        and record.message == "Request completed"
+    ]
+
+    assert len(request_logs) >= 1
+
+    log_record = request_logs[-1]
+
+    assert log_record.request_id == request_id
+    assert log_record.method == "GET"
+    assert log_record.path == "/health"
+    assert log_record.status_code == 200
+    assert log_record.duration_ms >= 0
+    assert log_record.event == "request_completed"

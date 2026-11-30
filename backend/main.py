@@ -1,7 +1,25 @@
 
+import logging
+import time
+import uuid
+from typing import Callable, Awaitable
+
 import httpx
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import (
+    FastAPI,
+    UploadFile,
+    File,
+    HTTPException,
+    Request
+)
+from fastapi.responses import JSONResponse
+from starlette.responses import Response
+
+from app.core.logging_config import (
+    configure_logging,
+    request_id_var
+)
 
 from app.services.scan_service import scan_requirements
 from app.services.repository_service import scan_github_repository
@@ -17,6 +35,19 @@ from app.schemas.repository_schema import (
 from app.schemas.recommendation_schema import RecommendationResponse
 
 
+# --------------------------------------------------
+# Logging configuration
+# --------------------------------------------------
+
+configure_logging()
+
+logger = logging.getLogger("stackguard.api")
+
+
+# --------------------------------------------------
+# FastAPI application
+# --------------------------------------------------
+
 app = FastAPI(
     title="StackGuard AI",
     description=(
@@ -25,8 +56,99 @@ app = FastAPI(
     ),
     version="1.0.0"
 )
+
+
+# --------------------------------------------------
+# Upload size configuration
+# --------------------------------------------------
+
 MAX_UPLOAD_FILE_SIZE = 1024 * 1024
-MAX_UPLOAD_REQUEST_SIZE = MAX_UPLOAD_FILE_SIZE + (64 * 1024)
+
+MAX_UPLOAD_REQUEST_SIZE = (
+    MAX_UPLOAD_FILE_SIZE + (64 * 1024)
+)
+
+
+# --------------------------------------------------
+# Request tracking middleware
+# --------------------------------------------------
+
+@app.middleware("http")
+async def request_tracking_middleware(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]]
+):
+    """
+    Track incoming API requests.
+
+    Features:
+    - Generate a unique request ID.
+    - Measure request processing duration.
+    - Log HTTP request information.
+    - Return request ID in response headers.
+    - Hide unexpected internal errors.
+    """
+
+    request_id = str(uuid.uuid4())
+
+    token = request_id_var.set(request_id)
+
+    start_time = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+
+        duration_ms = round(
+            (time.perf_counter() - start_time) * 1000,
+            2
+        )
+
+        response.headers["X-Request-ID"] = request_id
+
+        logger.info(
+            "Request completed",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+                "event": "request_completed"
+            }
+        )
+
+        return response
+
+    except Exception:
+        duration_ms = round(
+            (time.perf_counter() - start_time) * 1000,
+            2
+        )
+
+        logger.exception(
+            "Unhandled request exception",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": 500,
+                "duration_ms": duration_ms,
+                "event": "request_failed"
+            }
+        )
+
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": "Internal Server Error"
+            },
+            headers={
+                "X-Request-ID": request_id
+            }
+        )
+
+    finally:
+        request_id_var.reset(token)
 
 
 # --------------------------------------------------
