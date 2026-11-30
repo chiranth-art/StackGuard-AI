@@ -1,3 +1,4 @@
+
 import httpx
 import base64
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -8,9 +9,11 @@ from app.integrations.github_client import (
     parse_github_repository_url,
     fetch_requirements_file,
 )
+
 from app.core.http_config import (
     create_http_timeout,
     GITHUB_READ_TIMEOUT,
+    MAX_RETRY_ATTEMPTS,
 )
 
 
@@ -152,16 +155,13 @@ async def test_fetch_requirements_file_success():
 
     assert result == content
 
-    # Verify the HTTP request happened exactly once.
     mock_client.get.assert_awaited_once()
 
-    # Verify redirects are disabled.
     mock_async_client.assert_called_once_with(
-    timeout=create_http_timeout(GITHUB_READ_TIMEOUT),
-    follow_redirects=False,
-)
+        timeout=create_http_timeout(GITHUB_READ_TIMEOUT),
+        follow_redirects=False,
+    )
 
-    # Verify requests use only the fixed GitHub API endpoint.
     mock_client.get.assert_awaited_once_with(
         "https://api.github.com/repos/fastapi/fastapi/contents/requirements.txt",
         headers={
@@ -320,10 +320,8 @@ def test_rejects_malformed_or_suspicious_github_urls(repository_url):
 def test_rejects_non_string_repository_url():
     """Reject repository URLs that are not strings."""
 
-    invalid_url = None
-
     with pytest.raises(ValueError, match="must be a string"):
-        parse_github_repository_url(invalid_url)  # type: ignore[arg-type]
+        parse_github_repository_url(None)  # type: ignore[arg-type]
 
 
 # --------------------------------------------------
@@ -610,9 +608,15 @@ def test_rejects_local_private_and_untrusted_hosts(repository_url):
 
     with pytest.raises(ValueError):
         parse_github_repository_url(repository_url)
+
+
+# --------------------------------------------------
+# Retry and timeout tests
+# --------------------------------------------------
+
 @pytest.mark.asyncio
 async def test_fetch_requirements_file_read_timeout():
-    """Test handling of GitHub API response read timeouts."""
+    """Test that GitHub read timeouts exhaust the configured retries."""
 
     mock_client = AsyncMock()
     mock_client.get.side_effect = httpx.ReadTimeout(
@@ -621,16 +625,19 @@ async def test_fetch_requirements_file_read_timeout():
 
     with patch(
         "app.integrations.github_client.httpx.AsyncClient"
-    ) as mock_async_client:
+    ) as mock_async_client, patch(
+        "app.core.http_retry.asyncio.sleep",
+        new_callable=AsyncMock,
+    ):
 
         mock_async_client.return_value.__aenter__.return_value = mock_client
 
         with pytest.raises(
             httpx.ReadTimeout,
-            match="Read timed out"
+            match="Read timed out",
         ):
             await fetch_requirements_file(
                 "https://github.com/fastapi/fastapi"
             )
 
-    mock_client.get.assert_awaited_once()
+    assert mock_client.get.await_count == MAX_RETRY_ATTEMPTS

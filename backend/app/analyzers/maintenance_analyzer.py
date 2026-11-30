@@ -6,6 +6,7 @@ from app.core.http_config import (
     create_http_timeout,
     PYPI_READ_TIMEOUT,
 )
+from app.core.http_retry import request_with_retry
 
 
 PYPI_API_URL = "https://pypi.org/pypi/{package_name}/json"
@@ -21,10 +22,11 @@ async def analyze_maintenance(package_name: str) -> dict:
 
     try:
         async with httpx.AsyncClient(
-    timeout=create_http_timeout(PYPI_READ_TIMEOUT)
-) as client:
-            response = await client.get(
-                PYPI_API_URL.format(package_name=package_name)
+            timeout=create_http_timeout(PYPI_READ_TIMEOUT)
+        ) as client:
+            response = await request_with_retry(
+                client.get,
+                PYPI_API_URL.format(package_name=package_name),
             )
 
             # Package does not exist on PyPI

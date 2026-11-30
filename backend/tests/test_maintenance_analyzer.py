@@ -1,4 +1,4 @@
-
+from app.core.http_config import MAX_RETRY_ATTEMPTS
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -278,4 +278,109 @@ async def test_pypi_read_timeout():
     assert result["maintenance_status"] == "UNKNOWN"
     assert result["maintenance_score"] is None
     assert "PyPI request failed" in result["reason"]
-    assert "Read timed out" in result["reason"]    
+    assert "Read timed out" in result["reason"]
+
+@pytest.mark.asyncio
+async def test_pypi_server_error_retries_and_succeeds():
+    """Test that a temporary PyPI 503 error is retried."""
+
+    request = httpx.Request(
+        "GET",
+        "https://pypi.org/pypi/example-package/json"
+    )
+
+    retry_response = httpx.Response(503, request=request)
+
+    success_response = httpx.Response(
+        200,
+        request=request,
+        json={"info": {}, "releases": {}}
+    )
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = [
+        retry_response,
+        success_response
+    ]
+    mock_client.__aenter__.return_value = mock_client
+
+    with patch(
+        "app.analyzers.maintenance_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ), patch(
+        "app.core.http_retry.asyncio.sleep",
+        new_callable=AsyncMock
+    ):
+        result = await analyze_maintenance("example-package")
+
+    assert mock_client.get.call_count == 2
+    assert result["maintenance_status"] == "UNKNOWN"
+    assert result["reason"] == "No valid release dates available"
+
+
+@pytest.mark.asyncio
+async def test_pypi_connection_error_retries_and_succeeds():
+    """Test that a connection error is retried."""
+
+    request = httpx.Request(
+        "GET",
+        "https://pypi.org/pypi/example-package/json"
+    )
+
+    success_response = httpx.Response(
+        200,
+        request=request,
+        json={"info": {}, "releases": {}}
+    )
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = [
+        httpx.ConnectError("Connection failed"),
+        success_response
+    ]
+    mock_client.__aenter__.return_value = mock_client
+
+    with patch(
+        "app.analyzers.maintenance_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ), patch(
+        "app.core.http_retry.asyncio.sleep",
+        new_callable=AsyncMock
+    ):
+        result = await analyze_maintenance("example-package")
+
+    assert mock_client.get.call_count == 2
+    assert result["maintenance_status"] == "UNKNOWN"
+    assert result["reason"] == "No valid release dates available"
+
+
+@pytest.mark.asyncio
+async def test_pypi_server_error_stops_after_max_retries():
+    """Test that retries stop after the configured maximum attempts."""
+
+    request = httpx.Request(
+        "GET",
+        "https://pypi.org/pypi/example-package/json"
+    )
+
+    server_error_response = httpx.Response(
+        503,
+        request=request
+    )
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = server_error_response
+    mock_client.__aenter__.return_value = mock_client
+
+    with patch(
+        "app.analyzers.maintenance_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ), patch(
+        "app.core.http_retry.asyncio.sleep",
+        new_callable=AsyncMock
+    ):
+        result = await analyze_maintenance("example-package")
+
+    assert mock_client.get.call_count == MAX_RETRY_ATTEMPTS
+    assert result["maintenance_status"] == "UNKNOWN"
+    assert "PyPI request failed" in result["reason"]

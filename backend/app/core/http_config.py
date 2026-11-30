@@ -33,3 +33,17 @@ def create_http_timeout(
         write=WRITE_TIMEOUT,
         pool=POOL_TIMEOUT,
     )
+# Shared HTTP retry settings
+MAX_RETRY_ATTEMPTS = 3
+INITIAL_RETRY_DELAY = 0.5
+RETRY_BACKOFF_MULTIPLIER = 2
+
+RETRYABLE_STATUS_CODES = {
+    429,
+    500,
+    502,
+    503,
+    504,
+}
+# Maximum delay between retry attempts (seconds)
+MAX_RETRY_DELAY = 30.0

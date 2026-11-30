@@ -1,5 +1,6 @@
 
 import re
+from app.core.http_retry import request_with_retry
 
 import httpx
 from app.core.http_config import (
@@ -151,10 +152,11 @@ async def scan_package(package_name: str, version: str) -> dict:
     follow_redirects=False,
 ) as client:
 
-            response = await client.post(
-                OSV_API_URL,
-                json=payload,
-            )
+            response = await request_with_retry(
+    client.post,
+    OSV_API_URL,
+    json=payload,
+)
 
             response.raise_for_status()
             data = response.json()

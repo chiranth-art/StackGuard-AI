@@ -90,6 +90,9 @@ async def test_osv_connection_error():
     with patch(
         "app.integrations.osv_scanner.httpx.AsyncClient",
         return_value=mock_client
+    ), patch(
+        "app.core.http_retry.asyncio.sleep",
+        new_callable=AsyncMock,
     ):
         result = await scan_package("requests", "2.19.1")
 
@@ -99,6 +102,8 @@ async def test_osv_connection_error():
     assert result["vulnerable"] is None
     assert result["vulnerability_count"] is None
     assert result["vulnerabilities"] == []
+    assert mock_client.post.call_count == 3
+
 
 # --------------------------------------------------
 # OSV scanner security tests
@@ -106,8 +111,6 @@ async def test_osv_connection_error():
 
 @pytest.mark.asyncio
 async def test_rejects_invalid_package_name():
-    """Reject package names containing invalid characters."""
-
     result = await scan_package("../requests", "2.19.1")
 
     assert result["error"] == "Invalid package name"
@@ -117,8 +120,6 @@ async def test_rejects_invalid_package_name():
 
 @pytest.mark.asyncio
 async def test_rejects_empty_package_name():
-    """Reject empty package names."""
-
     result = await scan_package("", "2.19.1")
 
     assert "Package name cannot be empty" in result["error"]
@@ -127,8 +128,6 @@ async def test_rejects_empty_package_name():
 
 @pytest.mark.asyncio
 async def test_rejects_empty_version():
-    """Reject empty package versions."""
-
     result = await scan_package("requests", "")
 
     assert "Package version cannot be empty" in result["error"]
@@ -137,8 +136,6 @@ async def test_rejects_empty_version():
 
 @pytest.mark.asyncio
 async def test_rejects_invalid_osv_response():
-    """Reject API responses that are not dictionaries."""
-
     response = MagicMock()
     response.raise_for_status = MagicMock()
     response.json = MagicMock(return_value=["unexpected", "data"])
@@ -157,8 +154,6 @@ async def test_rejects_invalid_osv_response():
 
 @pytest.mark.asyncio
 async def test_rejects_invalid_vulnerabilities_list():
-    """Reject malformed vulnerabilities data."""
-
     response = MagicMock()
     response.raise_for_status = MagicMock()
     response.json = MagicMock(return_value={
@@ -179,8 +174,6 @@ async def test_rejects_invalid_vulnerabilities_list():
 
 @pytest.mark.asyncio
 async def test_handles_malformed_vulnerability_fields():
-    """Reject malformed individual vulnerability entries."""
-
     response = MagicMock()
     response.raise_for_status = MagicMock()
     response.json = MagicMock(return_value={
@@ -197,6 +190,7 @@ async def test_handles_malformed_vulnerability_fields():
 
     assert "invalid vulnerability entry" in result["error"]
     assert result["vulnerable"] is None
+
 
 @pytest.mark.parametrize(
     "package_name, version, expected_error",
@@ -235,8 +229,8 @@ async def test_rejects_invalid_package_input_types_and_lengths(
 
 @pytest.mark.asyncio
 async def test_handles_non_dictionary_severity_item():
-    mock_response = MagicMock()
-    mock_response.json.return_value = {
+    response = MagicMock()
+    response.json.return_value = {
         "vulns": [
             {
                 "id": "GHSA-TEST",
@@ -245,9 +239,9 @@ async def test_handles_non_dictionary_severity_item():
             }
         ]
     }
-    mock_response.raise_for_status.return_value = None
+    response.raise_for_status.return_value = None
 
-    mock_client = create_mock_client(response=mock_response)
+    mock_client = create_mock_client(response=response)
 
     with patch(
         "app.integrations.osv_scanner.httpx.AsyncClient",
@@ -261,8 +255,8 @@ async def test_handles_non_dictionary_severity_item():
 
 @pytest.mark.asyncio
 async def test_handles_non_dictionary_reference_item():
-    mock_response = MagicMock()
-    mock_response.json.return_value = {
+    response = MagicMock()
+    response.json.return_value = {
         "vulns": [
             {
                 "id": "GHSA-TEST",
@@ -271,9 +265,9 @@ async def test_handles_non_dictionary_reference_item():
             }
         ]
     }
-    mock_response.raise_for_status.return_value = None
+    response.raise_for_status.return_value = None
 
-    mock_client = create_mock_client(response=mock_response)
+    mock_client = create_mock_client(response=response)
 
     with patch(
         "app.integrations.osv_scanner.httpx.AsyncClient",
@@ -283,10 +277,10 @@ async def test_handles_non_dictionary_reference_item():
 
     assert result["vulnerable"] is True
     assert result["vulnerabilities"][0]["references"] == []
+
+
 @pytest.mark.asyncio
 async def test_osv_read_timeout():
-    """Test handling of OSV response read timeouts."""
-
     mock_client = create_mock_client(
         error=httpx.ReadTimeout("Read timed out")
     )
@@ -294,6 +288,9 @@ async def test_osv_read_timeout():
     with patch(
         "app.integrations.osv_scanner.httpx.AsyncClient",
         return_value=mock_client
+    ), patch(
+        "app.core.http_retry.asyncio.sleep",
+        new_callable=AsyncMock,
     ):
         result = await scan_package("requests", "2.19.1")
 
@@ -303,3 +300,98 @@ async def test_osv_read_timeout():
     assert result["vulnerable"] is None
     assert result["vulnerability_count"] is None
     assert result["vulnerabilities"] == []
+    assert mock_client.post.call_count == 3
+
+
+# --------------------------------------------------
+# OSV retry tests
+# --------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_osv_retries_after_connection_error():
+    response = MagicMock()
+    response.status_code = 200
+    response.raise_for_status.return_value = None
+    response.json.return_value = {"vulns": []}
+
+    mock_client = create_mock_client(response=response)
+    mock_client.post = AsyncMock(
+        side_effect=[
+            httpx.ConnectError("Connection failed"),
+            response,
+        ]
+    )
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client,
+    ), patch(
+        "app.core.http_retry.asyncio.sleep",
+        new_callable=AsyncMock,
+    ):
+        result = await scan_package("requests", "2.19.1")
+
+    assert result["vulnerable"] is False
+    assert result["vulnerability_count"] == 0
+    assert mock_client.post.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_osv_retries_after_server_error():
+    failed_response = MagicMock()
+    failed_response.status_code = 503
+
+    successful_response = MagicMock()
+    successful_response.status_code = 200
+    successful_response.raise_for_status.return_value = None
+    successful_response.json.return_value = {"vulns": []}
+
+    mock_client = create_mock_client(response=successful_response)
+    mock_client.post = AsyncMock(
+        side_effect=[
+            failed_response,
+            successful_response,
+        ]
+    )
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client,
+    ), patch(
+        "app.core.http_retry.asyncio.sleep",
+        new_callable=AsyncMock,
+    ):
+        result = await scan_package("requests", "2.19.1")
+
+    assert result["vulnerable"] is False
+    assert result["vulnerability_count"] == 0
+    assert mock_client.post.call_count == 2
+@pytest.mark.asyncio
+async def test_osv_retry_exhaustion():
+    failed_response = MagicMock()
+    failed_response.status_code = 503
+    failed_response.raise_for_status.side_effect = (
+        httpx.HTTPStatusError(
+            "503 Service Unavailable",
+            request=MagicMock(),
+            response=MagicMock(),
+        )
+    )
+
+    mock_client = create_mock_client(response=failed_response)
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client,
+    ), patch(
+        "app.core.http_retry.asyncio.sleep",
+        new_callable=AsyncMock,
+    ):
+        result = await scan_package("requests", "2.19.1")
+
+    assert result["package"] == "requests"
+    assert result["version"] == "2.19.1"
+    assert result["vulnerable"] is None
+    assert result["vulnerability_count"] is None
+    assert result["error"] == "503 Service Unavailable"
+    assert mock_client.post.call_count == 3
