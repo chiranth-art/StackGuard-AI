@@ -259,3 +259,23 @@ def test_extract_license_with_non_string_classifier():
     })
 
     assert result == "MIT License"
+@pytest.mark.asyncio
+async def test_pypi_read_timeout():
+    """Test handling of PyPI response read timeouts."""
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = httpx.ReadTimeout(
+        "Read timed out"
+    )
+    mock_client.__aenter__.return_value = mock_client
+
+    with patch(
+        "app.analyzers.license_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await analyze_license("example-package")
+
+    assert result["category"] == "UNKNOWN"
+    assert result["risk_score"] is None
+    assert "PyPI request failed" in result["description"]
+    assert "Read timed out" in result["description"]

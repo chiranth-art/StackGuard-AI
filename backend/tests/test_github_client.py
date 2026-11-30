@@ -1,4 +1,4 @@
-
+import httpx
 import base64
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -7,6 +7,10 @@ import pytest
 from app.integrations.github_client import (
     parse_github_repository_url,
     fetch_requirements_file,
+)
+from app.core.http_config import (
+    create_http_timeout,
+    GITHUB_READ_TIMEOUT,
 )
 
 
@@ -153,9 +157,9 @@ async def test_fetch_requirements_file_success():
 
     # Verify redirects are disabled.
     mock_async_client.assert_called_once_with(
-        timeout=15.0,
-        follow_redirects=False,
-    )
+    timeout=create_http_timeout(GITHUB_READ_TIMEOUT),
+    follow_redirects=False,
+)
 
     # Verify requests use only the fixed GitHub API endpoint.
     mock_client.get.assert_awaited_once_with(
@@ -606,3 +610,27 @@ def test_rejects_local_private_and_untrusted_hosts(repository_url):
 
     with pytest.raises(ValueError):
         parse_github_repository_url(repository_url)
+@pytest.mark.asyncio
+async def test_fetch_requirements_file_read_timeout():
+    """Test handling of GitHub API response read timeouts."""
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = httpx.ReadTimeout(
+        "Read timed out"
+    )
+
+    with patch(
+        "app.integrations.github_client.httpx.AsyncClient"
+    ) as mock_async_client:
+
+        mock_async_client.return_value.__aenter__.return_value = mock_client
+
+        with pytest.raises(
+            httpx.ReadTimeout,
+            match="Read timed out"
+        ):
+            await fetch_requirements_file(
+                "https://github.com/fastapi/fastapi"
+            )
+
+    mock_client.get.assert_awaited_once()

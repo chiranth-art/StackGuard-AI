@@ -5,13 +5,17 @@ import re
 from urllib.parse import urlparse
 
 import httpx
+from app.core.http_config import (
+    create_http_timeout,
+    GITHUB_READ_TIMEOUT,
+)
 
 
 GITHUB_API_URL = "https://api.github.com"
 
 MAX_REQUIREMENTS_SIZE = 1024 * 1024
 
-REQUEST_TIMEOUT = 15.0
+
 
 VALID_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -115,9 +119,9 @@ async def fetch_requirements_file(repository_url: str) -> str:
     }
 
     async with httpx.AsyncClient(
-        timeout=REQUEST_TIMEOUT,
-        follow_redirects=False,
-    ) as client:
+    timeout=create_http_timeout(GITHUB_READ_TIMEOUT),
+    follow_redirects=False,
+) as client:
 
         response = await client.get(
             api_url,

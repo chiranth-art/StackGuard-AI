@@ -283,3 +283,23 @@ async def test_handles_non_dictionary_reference_item():
 
     assert result["vulnerable"] is True
     assert result["vulnerabilities"][0]["references"] == []
+@pytest.mark.asyncio
+async def test_osv_read_timeout():
+    """Test handling of OSV response read timeouts."""
+
+    mock_client = create_mock_client(
+        error=httpx.ReadTimeout("Read timed out")
+    )
+
+    with patch(
+        "app.integrations.osv_scanner.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await scan_package("requests", "2.19.1")
+
+    assert result["package"] == "requests"
+    assert result["version"] == "2.19.1"
+    assert result["error"] == "Read timed out"
+    assert result["vulnerable"] is None
+    assert result["vulnerability_count"] is None
+    assert result["vulnerabilities"] == []

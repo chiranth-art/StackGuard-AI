@@ -1,5 +1,9 @@
 
 import httpx
+from app.core.http_config import (
+    create_http_timeout,
+    PYPI_READ_TIMEOUT,
+)
 
 
 PYPI_API_URL = "https://pypi.org/pypi/{package_name}/json"
@@ -196,7 +200,9 @@ async def analyze_license(package_name: str) -> dict:
     """
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(
+    timeout=create_http_timeout(PYPI_READ_TIMEOUT)
+) as client:
 
             response = await client.get(
                 PYPI_API_URL.format(package_name=package_name)

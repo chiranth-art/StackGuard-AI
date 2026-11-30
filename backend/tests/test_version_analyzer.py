@@ -238,3 +238,23 @@ async def test_pypi_connection_error():
     assert result["version_status"] == "UNKNOWN"
     assert result["update_available"] is None
     assert "PyPI request failed" in result["reason"]
+@pytest.mark.asyncio
+async def test_pypi_read_timeout():
+    """Test handling of PyPI response read timeouts."""
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = httpx.ReadTimeout(
+        "Read timed out"
+    )
+    mock_client.__aenter__.return_value = mock_client
+
+    with patch(
+        "app.analyzers.version_analyzer.httpx.AsyncClient",
+        return_value=mock_client
+    ):
+        result = await analyze_version("example", "1.0.0")
+
+    assert result["version_status"] == "UNKNOWN"
+    assert result["update_available"] is None
+    assert "PyPI request failed" in result["reason"]
+    assert "Read timed out" in result["reason"]    

@@ -2,10 +2,14 @@
 import re
 
 import httpx
+from app.core.http_config import (
+    create_http_timeout,
+    OSV_READ_TIMEOUT,
+)
 
 
 OSV_API_URL = "https://api.osv.dev/v1/query"
-REQUEST_TIMEOUT = 20.0
+
 MAX_PACKAGE_NAME_LENGTH = 200
 MAX_VERSION_LENGTH = 128
 
@@ -143,9 +147,9 @@ async def scan_package(package_name: str, version: str) -> dict:
 
     try:
         async with httpx.AsyncClient(
-            timeout=REQUEST_TIMEOUT,
-            follow_redirects=False,
-        ) as client:
+    timeout=create_http_timeout(OSV_READ_TIMEOUT),
+    follow_redirects=False,
+) as client:
 
             response = await client.post(
                 OSV_API_URL,
