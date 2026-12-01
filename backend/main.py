@@ -1,8 +1,9 @@
-
 import logging
+import os
 import time
 import uuid
 from typing import Callable, Awaitable, cast
+from fastapi.middleware.cors import CORSMiddleware
 
 import httpx
 
@@ -44,6 +45,15 @@ from app.schemas.repository_schema import (
 )
 from app.schemas.recommendation_schema import RecommendationResponse
 
+
+CORS_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ALLOWED_ORIGINS",
+        "http://localhost:5173"
+    ).split(",")
+    if origin.strip()
+]
 
 # --------------------------------------------------
 # Logging configuration
@@ -181,7 +191,19 @@ async def request_tracking_middleware(
 
     finally:
         request_id_var.reset(token)
+# --------------------------------------------------
+# CORS configuration
+# --------------------------------------------------
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+    expose_headers=["X-Request-ID"],
+    max_age=600
+)
 
 # --------------------------------------------------
 # Home endpoint
