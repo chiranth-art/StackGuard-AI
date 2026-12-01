@@ -1,4 +1,3 @@
-
 import asyncio
 import logging
 import uuid
@@ -10,10 +9,16 @@ import pytest
 from fastapi import HTTPException, UploadFile
 from fastapi.testclient import TestClient
 from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
-from main import app, limiter, upload_requirements
+from main import (
+    MAX_UPLOAD_REQUEST_SIZE,
+    app,
+    limiter,
+    upload_requirements,
+)
 
 
 # --------------------------------------------------
@@ -1272,3 +1277,87 @@ def test_recommendation_endpoint_rate_limit():
 
     assert all(response.status_code == 200 for response in responses[:30])
     assert responses[30].status_code == 429
+
+def test_upload_rejects_request_exceeding_total_body_limit():
+    """Verify that the total multipart request size is limited."""
+
+    oversized_content = b"a" * (MAX_UPLOAD_REQUEST_SIZE + 1)
+
+    response = client.post(
+        "/api/v1/scans/upload",
+        files={
+            "file": (
+                "requirements.txt",
+                oversized_content,
+                "text/plain"
+            )
+        }
+    )
+
+    assert response.status_code == 413
+    assert response.text == "Content Too Large"
+@pytest.mark.asyncio
+async def test_request_body_limit_rejects_chunked_body_without_content_length():
+    """Verify that chunked request bodies are limited without Content-Length."""
+
+    chunks = [b"abc", b"def"]
+    index = 0
+
+    async def receive():
+        nonlocal index
+
+        body = chunks[index]
+        more_body = index < len(chunks) - 1
+        index += 1
+
+        return {
+            "type": "http.request",
+            "body": body,
+            "more_body": more_body,
+        }
+
+    async def test_app(scope, receive, send):
+        while True:
+            message = await receive()
+
+            if not message.get("more_body", False):
+                break
+
+        await send({
+            "type": "http.response.start",
+            "status": 200,
+            "headers": [],
+        })
+
+        await send({
+            "type": "http.response.body",
+            "body": b"OK",
+        })
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/",
+        "raw_path": b"/",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+
+    middleware = RequestBodyLimitMiddleware(
+        test_app,
+        max_body_size=5,
+    )
+
+    await middleware(scope, receive, send)
+
+    assert messages[0]["status"] == 413
