@@ -1,18 +1,11 @@
+
 import logging
 import os
 import time
 import uuid
 from typing import Callable, Awaitable, cast
-from fastapi.middleware.cors import CORSMiddleware
 
 import httpx
-
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
-
-from starlette.types import ExceptionHandler
-from starlette.responses import Response
 
 from fastapi import (
     FastAPI,
@@ -21,12 +14,28 @@ from fastapi import (
     HTTPException,
     Request
 )
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
+
+from starlette.responses import Response
+from starlette.types import (
+    ASGIApp,
+    ExceptionHandler,
+    Message,
+    Receive,
+    Scope,
+    Send
+)
 
 from app.core.logging_config import (
     configure_logging,
     request_id_var
 )
+
 from app.services.scan_service import (
     scan_requirements,
     DependencyLimitExceededError,
@@ -34,17 +43,24 @@ from app.services.scan_service import (
 )
 
 from app.services.repository_service import scan_github_repository
+
 from app.services.recommendation_service import (
     generate_recommendations as build_recommendations
 )
 
 from app.schemas.scan_schema import ScanResponse
+
 from app.schemas.repository_schema import (
     RepositoryScanRequest,
     RepositoryScanResponse
 )
+
 from app.schemas.recommendation_schema import RecommendationResponse
 
+
+# --------------------------------------------------
+# CORS configuration
+# --------------------------------------------------
 
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
@@ -54,6 +70,72 @@ CORS_ALLOWED_ORIGINS = [
     ).split(",")
     if origin.strip()
 ]
+
+
+# --------------------------------------------------
+# Security headers middleware
+# --------------------------------------------------
+
+class SecurityHeadersMiddleware:
+    """
+    Add security headers to every HTTP response.
+    """
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+        self.security_headers = [
+            (b"x-content-type-options", b"nosniff"),
+            (b"x-frame-options", b"DENY"),
+            (
+                b"referrer-policy",
+                b"strict-origin-when-cross-origin"
+            ),
+            (
+                b"content-security-policy",
+                b"frame-ancestors 'none'"
+            )
+        ]
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send
+    ):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_security_headers(message: Message):
+
+            if message["type"] == "http.response.start":
+
+                headers = list(message.get("headers", []))
+
+                existing_headers = {
+                    name.lower()
+                    for name, _ in headers
+                }
+
+                for name, value in self.security_headers:
+
+                    if name not in existing_headers:
+                        headers.append((name, value))
+
+                message = {
+                    **message,
+                    "headers": headers
+                }
+
+            await send(message)
+
+        await self.app(
+            scope,
+            receive,
+            send_with_security_headers
+        )
+
 
 # --------------------------------------------------
 # Logging configuration
@@ -191,8 +273,10 @@ async def request_tracking_middleware(
 
     finally:
         request_id_var.reset(token)
+
+
 # --------------------------------------------------
-# CORS configuration
+# CORS middleware registration
 # --------------------------------------------------
 
 app.add_middleware(
@@ -204,6 +288,14 @@ app.add_middleware(
     expose_headers=["X-Request-ID"],
     max_age=600
 )
+
+
+# --------------------------------------------------
+# Security headers middleware registration
+# --------------------------------------------------
+
+app.add_middleware(SecurityHeadersMiddleware)
+
 
 # --------------------------------------------------
 # Home endpoint
@@ -261,34 +353,28 @@ async def upload_requirements(
     """
 
     try:
-        # Validate uploaded filename.
         if file.filename != "requirements.txt":
             raise HTTPException(
                 status_code=400,
                 detail="Please upload a file named requirements.txt"
             )
 
-        # Set maximum upload size to 1 MB.
         max_file_size = MAX_UPLOAD_FILE_SIZE
 
-        # Read at most 1 MB + 1 byte.
         file_content = await file.read(max_file_size + 1)
 
-        # Validate file size.
         if len(file_content) > max_file_size:
             raise HTTPException(
                 status_code=413,
                 detail="File size exceeds the 1 MB limit"
             )
 
-        # Reject empty files.
         if not file_content.strip():
             raise HTTPException(
                 status_code=400,
                 detail="The uploaded requirements.txt file is empty"
             )
 
-        # Decode UTF-8 content.
         try:
             requirements_text = file_content.decode("utf-8")
 
@@ -298,7 +384,6 @@ async def upload_requirements(
                 detail="File must contain valid UTF-8 text"
             )
 
-        # Run dependency analysis.
         try:
             result = await scan_requirements(requirements_text)
 
@@ -317,7 +402,6 @@ async def upload_requirements(
         return result
 
     finally:
-        # Always close the uploaded file.
         await file.close()
 
 
@@ -358,6 +442,7 @@ async def scan_github_repository_endpoint(
             status_code=422,
             detail=str(exc)
         ) from exc
+
     except ScanCapacityExceededError as exc:
         raise HTTPException(
             status_code=503,

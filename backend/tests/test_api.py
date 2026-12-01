@@ -1521,3 +1521,68 @@ def test_cors_preflight_allows_post_with_content_type():
     assert "content-type" in response.headers[
         "access-control-allow-headers"
     ].lower()
+
+
+# --------------------------------------------------
+# Security headers tests
+# --------------------------------------------------
+
+def test_security_headers_are_present_on_health_response():
+    """Verify security headers on normal API responses."""
+
+    response = client.get("/health")
+
+    assert response.status_code == 200
+
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+
+    assert response.headers["referrer-policy"] == (
+        "strict-origin-when-cross-origin"
+    )
+
+    assert response.headers["content-security-policy"] == (
+        "frame-ancestors 'none'"
+    )
+
+
+def test_security_headers_are_present_on_home_response():
+    """Verify security headers on the home endpoint."""
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+
+
+def test_security_headers_are_present_on_error_response():
+    """Verify security headers on HTTP error responses."""
+
+    response = client.get("/non-existent-endpoint")
+
+    assert response.status_code == 404
+
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+
+
+def test_security_headers_are_present_on_cors_preflight():
+    """Verify security headers on CORS preflight responses."""
+
+    response = client.options(
+        "/api/v1/scans/upload",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        }
+    )
+
+    assert response.status_code == 200
+
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["referrer-policy"] == (
+        "strict-origin-when-cross-origin"
+    )
