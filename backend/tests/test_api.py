@@ -1,21 +1,54 @@
-import uuid
-import logging
+
 import asyncio
+import logging
+import uuid
 from io import BytesIO
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-
-from fastapi import UploadFile, HTTPException
+from fastapi import HTTPException, UploadFile
 from fastapi.testclient import TestClient
 from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.requests import Request
+from starlette.responses import Response
 
-from main import app, upload_requirements
+from main import app, limiter, upload_requirements
 
 
-# Create FastAPI test client
+# --------------------------------------------------
+# Test client and shared fixtures
+# --------------------------------------------------
+
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    """Reset rate-limit counters before and after every test."""
+
+    limiter.reset()
+    yield
+    limiter.reset()
+
+
+def create_test_request():
+    """Create a minimal Starlette request for direct endpoint testing."""
+
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/v1/scans/upload",
+        "raw_path": b"/api/v1/scans/upload",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver")],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+
+    return Request(scope)
 
 
 # --------------------------------------------------
@@ -227,12 +260,16 @@ async def test_upload_closes_file_when_filename_is_invalid():
 
     mock_file = AsyncMock()
     mock_file.filename = "packages.txt"
+    request = create_test_request()
 
     with pytest.raises(HTTPException) as exc_info:
-        await upload_requirements(mock_file)
+        await upload_requirements(
+            request=request,
+            response=Response(),
+            file=mock_file
+        )
 
     assert exc_info.value.status_code == 400
-
     mock_file.close.assert_awaited_once()
 
 
@@ -296,6 +333,7 @@ def test_rejects_file_larger_than_one_mb():
     assert response.json()["detail"] == (
         "File size exceeds the 1 MB limit"
     )
+
 
 def test_large_upload_reads_only_one_mb_plus_one_byte():
     """Verify that oversized uploads are rejected after a bounded read."""
@@ -373,12 +411,13 @@ def test_upload_handles_analysis_failure():
 
 
 def test_upload_closes_file_when_analysis_fails():
-    """Ensure uploaded file is closed when dependency analysis raises an error."""
+    """Ensure uploaded files are closed when dependency analysis raises an error."""
 
     uploaded_file = UploadFile(
         file=BytesIO(b"requests==2.32.0"),
         filename="requirements.txt"
     )
+    request = create_test_request()
 
     async def run_test():
         with patch(
@@ -387,7 +426,11 @@ def test_upload_closes_file_when_analysis_fails():
             side_effect=RuntimeError("Analysis failed")
         ):
             with pytest.raises(RuntimeError, match="Analysis failed"):
-                await upload_requirements(uploaded_file)
+                await upload_requirements(
+                    request=request,
+                    response=Response(),
+                    file=uploaded_file
+                )
 
     asyncio.run(run_test())
 
@@ -397,7 +440,6 @@ def test_upload_closes_file_when_analysis_fails():
 # --------------------------------------------------
 # GitHub repository scanning API tests
 # --------------------------------------------------
-
 
 def test_successful_github_repository_scan():
     """Test successful GitHub repository scanning."""
@@ -800,6 +842,11 @@ def test_github_scan_handles_other_http_status_errors():
         "Unable to retrieve repository data from GitHub"
     )
 
+
+# --------------------------------------------------
+# Real dependency scanning integration tests
+# --------------------------------------------------
+
 def test_upload_runs_real_dependency_scanning_pipeline():
     """Test requirements upload through the real scanning pipeline."""
 
@@ -885,6 +932,7 @@ def test_upload_runs_real_dependency_scanning_pipeline():
     mock_maintenance.assert_awaited_once_with("requests")
     mock_license.assert_awaited_once_with("requests")
     mock_version.assert_awaited_once_with("requests", "2.31.0")
+
 
 def test_upload_runs_multiple_dependency_integration_pipeline():
     """Test the real scanning pipeline with multiple dependencies."""
@@ -998,6 +1046,8 @@ def test_upload_runs_multiple_dependency_integration_pipeline():
     # All three dependencies should receive maintenance and license analysis.
     assert mock_maintenance.await_count == 3
     assert mock_license.await_count == 3
+
+
 def test_upload_continues_when_osv_fails_for_one_dependency():
     """Test that one OSV failure does not interrupt other dependency scans."""
 
@@ -1087,6 +1137,7 @@ def test_upload_continues_when_osv_fails_for_one_dependency():
 
     assert mock_osv.await_count == 2
 
+
 # --------------------------------------------------
 # Request tracking and logging tests
 # --------------------------------------------------
@@ -1155,3 +1206,69 @@ def test_request_logs_contain_tracking_information(caplog):
     assert log_record.status_code == 200
     assert log_record.duration_ms >= 0
     assert log_record.event == "request_completed"
+# ============================================================
+# Rate Limiting Tests
+# ============================================================
+
+
+def test_upload_endpoint_rate_limit():
+    """Verify upload endpoint blocks requests after 10 per minute."""
+
+    with patch(
+        "main.scan_requirements",
+        new_callable=AsyncMock,
+        return_value=sample_scan_result()
+    ):
+        responses = [
+            client.post(
+                "/api/v1/scans/upload",
+                files={
+                    "file": (
+                        "requirements.txt",
+                        b"fastapi==0.115.0\n",
+                        "text/plain"
+                    )
+                }
+            )
+            for _ in range(11)
+        ]
+
+    assert all(response.status_code == 200 for response in responses[:10])
+    assert responses[10].status_code == 429
+
+
+def test_github_endpoint_rate_limit():
+    """Verify GitHub scan endpoint blocks requests after 10 per minute."""
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        return_value=repository_scan_mock_result()
+    ):
+        responses = [
+            client.post(
+                "/api/v1/scans/github",
+                json={
+                    "repository_url": "https://github.com/fastapi/fastapi"
+                }
+            )
+            for _ in range(11)
+        ]
+
+    assert all(response.status_code == 200 for response in responses[:10])
+    assert responses[10].status_code == 429
+
+
+def test_recommendation_endpoint_rate_limit():
+    """Verify recommendation endpoint blocks requests after 30 per minute."""
+
+    responses = [
+        client.post(
+            "/api/v1/recommendations",
+            json=sample_scan_result()
+        )
+        for _ in range(31)
+    ]
+
+    assert all(response.status_code == 200 for response in responses[:30])
+    assert responses[30].status_code == 429

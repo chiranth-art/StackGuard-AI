@@ -2,9 +2,16 @@
 import logging
 import time
 import uuid
-from typing import Callable, Awaitable
+from typing import Callable, Awaitable, cast
 
 import httpx
+
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
+
+from starlette.types import ExceptionHandler
+from starlette.responses import Response
 
 from fastapi import (
     FastAPI,
@@ -14,7 +21,6 @@ from fastapi import (
     Request
 )
 from fastapi.responses import JSONResponse
-from starlette.responses import Response
 
 from app.core.logging_config import (
     configure_logging,
@@ -55,6 +61,28 @@ app = FastAPI(
         "and Technology Stack Recommendation System"
     ),
     version="1.0.0"
+)
+
+
+# --------------------------------------------------
+# API rate limiting configuration
+# --------------------------------------------------
+
+UPLOAD_SCAN_RATE_LIMIT = "10/minute"
+GITHUB_SCAN_RATE_LIMIT = "10/minute"
+RECOMMENDATION_RATE_LIMIT = "30/minute"
+
+limiter = Limiter(
+    key_func=get_remote_address,
+    storage_uri="memory://",
+    headers_enabled=True
+)
+
+app.state.limiter = limiter
+
+app.add_exception_handler(
+    RateLimitExceeded,
+    cast(ExceptionHandler, _rate_limit_exceeded_handler)
 )
 
 
@@ -194,7 +222,17 @@ def health_check():
         "max_fields": 1
     }
 )
-async def upload_requirements(file: UploadFile = File(...)):
+@limiter.limit(UPLOAD_SCAN_RATE_LIMIT)
+async def upload_requirements(
+    request: Request,
+    response: Response,
+    file: UploadFile = File(...)
+):
+    """
+    Upload and scan a Python requirements.txt file.
+
+    Rate limit: 10 requests per minute per client IP.
+    """
 
     try:
         # Validate uploaded filename.
@@ -257,13 +295,21 @@ async def upload_requirements(file: UploadFile = File(...)):
         "requirements.txt file. Repository code is never executed."
     )
 )
+@limiter.limit(GITHUB_SCAN_RATE_LIMIT)
 async def scan_github_repository_endpoint(
-    request: RepositoryScanRequest
+    request: Request,
+    response: Response,
+    repository_request: RepositoryScanRequest
 ):
+    """
+    Scan a public GitHub repository.
+
+    Rate limit: 10 requests per minute per client IP.
+    """
 
     try:
         result = await scan_github_repository(
-            str(request.repository_url)
+            str(repository_request.repository_url)
         )
 
         return result
@@ -325,7 +371,17 @@ async def scan_github_repository_endpoint(
         "from an existing StackGuard AI dependency scan result."
     )
 )
-async def recommend_from_scan(scan_result: ScanResponse):
+@limiter.limit(RECOMMENDATION_RATE_LIMIT)
+async def recommend_from_scan(
+    request: Request,
+    response: Response,
+    scan_result: ScanResponse
+):
+    """
+    Generate technology recommendations from a scan result.
+
+    Rate limit: 30 requests per minute per client IP.
+    """
 
     result = build_recommendations(
         scan_result.model_dump()
