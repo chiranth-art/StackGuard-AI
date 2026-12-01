@@ -12,12 +12,20 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
-
 from main import (
     MAX_UPLOAD_REQUEST_SIZE,
     app,
     limiter,
     upload_requirements,
+    DependencyLimitExceededError,
+    ScanCapacityExceededError,
+)
+from main import (
+    MAX_UPLOAD_REQUEST_SIZE,
+    app,
+    limiter,
+    upload_requirements,
+    DependencyLimitExceededError,
 )
 
 
@@ -1361,3 +1369,101 @@ async def test_request_body_limit_rejects_chunked_body_without_content_length():
     await middleware(scope, receive, send)
 
     assert messages[0]["status"] == 413
+def test_upload_rejects_excessive_dependency_count():
+    """Upload endpoint should return 422 when dependency limit is exceeded."""
+
+    with patch(
+        "main.scan_requirements",
+        new_callable=AsyncMock,
+        side_effect=DependencyLimitExceededError(
+            "Project contains 101 dependencies. "
+            "The maximum allowed is 100."
+        )
+    ):
+        response = client.post(
+            "/api/v1/scans/upload",
+            files={
+                "file": (
+                    "requirements.txt",
+                    b"package-list",
+                    "text/plain"
+                )
+            }
+        )
+
+    assert response.status_code == 422
+    assert "maximum allowed is 100" in response.json()["detail"]
+
+
+def test_github_scan_rejects_excessive_dependency_count():
+    """GitHub endpoint should return 422 when dependency limit is exceeded."""
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=DependencyLimitExceededError(
+            "Project contains 101 dependencies. "
+            "The maximum allowed is 100."
+        )
+    ):
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/example/project"
+            }
+        )
+
+    assert response.status_code == 422
+    assert "maximum allowed is 100" in response.json()["detail"]
+def test_upload_returns_503_when_scan_capacity_is_exceeded():
+    """Return 503 when the scan service has no available capacity."""
+
+    test_client = TestClient(
+        app,
+        raise_server_exceptions=False
+    )
+
+    with patch(
+        "main.scan_requirements",
+        new_callable=AsyncMock,
+        side_effect=ScanCapacityExceededError(
+            "The server is currently handling too many scans."
+        )
+    ):
+        response = test_client.post(
+            "/api/v1/scans/upload",
+            files={
+                "file": (
+                    "requirements.txt",
+                    b"requests==2.31.0",
+                    "text/plain"
+                )
+            }
+        )
+
+    assert response.status_code == 503
+    assert "too many scans" in response.json()["detail"]
+def test_github_scan_returns_503_when_scan_capacity_is_exceeded():
+    """Return 503 when GitHub scan capacity is exceeded."""
+
+    test_client = TestClient(
+        app,
+        raise_server_exceptions=False
+    )
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=ScanCapacityExceededError(
+            "The server is currently handling too many scans."
+        )
+    ):
+        response = test_client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 503
+    assert "too many scans" in response.json()["detail"]

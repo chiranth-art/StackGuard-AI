@@ -9,6 +9,21 @@ from app.analyzers.version_analyzer import analyze_version
 from app.integrations.osv_scanner import scan_package
 
 
+MAX_DEPENDENCIES_PER_SCAN = 100
+MAX_CONCURRENT_SCANS = 3
+SCAN_QUEUE_TIMEOUT = 5
+
+scan_semaphore = asyncio.Semaphore(MAX_CONCURRENT_SCANS)
+
+
+class ScanCapacityExceededError(Exception):
+    """Raised when the scan queue remains full for too long."""
+
+
+class DependencyLimitExceededError(ValueError):
+    """Raised when a project exceeds the maximum dependency count."""
+
+
 async def run_analyzer(analyzer, *args):
     """
     Run an analyzer without allowing its failure
@@ -24,7 +39,7 @@ async def run_analyzer(analyzer, *args):
         }
 
 
-async def scan_requirements(content: str) -> dict:
+async def _run_scan(content: str) -> dict:
     """
     Run unified dependency analysis on requirements.txt.
 
@@ -37,6 +52,14 @@ async def scan_requirements(content: str) -> dict:
     """
 
     dependencies = parse_requirements(content)
+
+    # Enforce the maximum dependency count.
+    if len(dependencies) > MAX_DEPENDENCIES_PER_SCAN:
+        raise DependencyLimitExceededError(
+            f"Project contains {len(dependencies)} dependencies. "
+            f"The maximum allowed is {MAX_DEPENDENCIES_PER_SCAN}."
+        )
+
     results = []
 
     for dependency in dependencies:
@@ -86,7 +109,10 @@ async def scan_requirements(content: str) -> dict:
         if is_exact:
 
             # Run vulnerability and version analysis.
-            osv_task = run_analyzer(scan_package, name, version)
+            osv_task = run_analyzer(
+                scan_package, name, version
+            )
+
             version_task = run_analyzer(
                 analyze_version, name, version
             )
@@ -128,7 +154,6 @@ async def scan_requirements(content: str) -> dict:
             "version_health": version_result
         })
 
-    
     # Project-level vulnerability summary.
     successfully_scanned = [
         package for package in results
@@ -246,3 +271,30 @@ async def scan_requirements(content: str) -> dict:
         },
         "dependencies": results
     }
+
+
+async def scan_requirements(content: str) -> dict:
+    """
+    Run a dependency scan with bounded concurrency.
+
+    Maximum active scans: 3 per backend process.
+    Maximum queue waiting time: 5 seconds.
+    """
+
+    try:
+        await asyncio.wait_for(
+            scan_semaphore.acquire(),
+            timeout=SCAN_QUEUE_TIMEOUT
+        )
+
+    except TimeoutError as exc:
+        raise ScanCapacityExceededError(
+            "The server is currently handling too many scans. "
+            "Please try again shortly."
+        ) from exc
+
+    try:
+        return await _run_scan(content)
+
+    finally:
+        scan_semaphore.release()

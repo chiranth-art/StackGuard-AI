@@ -26,8 +26,12 @@ from app.core.logging_config import (
     configure_logging,
     request_id_var
 )
+from app.services.scan_service import (
+    scan_requirements,
+    DependencyLimitExceededError,
+    ScanCapacityExceededError
+)
 
-from app.services.scan_service import scan_requirements
 from app.services.repository_service import scan_github_repository
 from app.services.recommendation_service import (
     generate_recommendations as build_recommendations
@@ -273,7 +277,20 @@ async def upload_requirements(
             )
 
         # Run dependency analysis.
-        result = await scan_requirements(requirements_text)
+        try:
+            result = await scan_requirements(requirements_text)
+
+        except DependencyLimitExceededError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=str(exc)
+            ) from exc
+
+        except ScanCapacityExceededError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=str(exc)
+            ) from exc
 
         return result
 
@@ -313,6 +330,17 @@ async def scan_github_repository_endpoint(
         )
 
         return result
+
+    except DependencyLimitExceededError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc)
+        ) from exc
+    except ScanCapacityExceededError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc)
+        ) from exc
 
     except ValueError as exc:
         raise HTTPException(

@@ -1,10 +1,16 @@
-
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.services.scan_service import scan_requirements
-
+from app.services.scan_service import (
+    scan_requirements,
+    MAX_DEPENDENCIES_PER_SCAN,
+    DependencyLimitExceededError,
+    MAX_CONCURRENT_SCANS,
+    SCAN_QUEUE_TIMEOUT,
+    ScanCapacityExceededError,
+)
 
 @pytest.mark.asyncio
 async def test_unified_analysis_for_exact_dependency():
@@ -518,3 +524,183 @@ async def test_project_summary_when_all_vulnerability_scans_fail():
         assert dependency["scan_status"] == "FAILED"
         assert dependency["risk"]["risk_score"] is None
         assert dependency["risk"]["risk_level"] == "UNKNOWN"
+@pytest.mark.asyncio
+async def test_scan_accepts_maximum_dependency_count():
+    """Exactly 100 dependencies should be accepted."""
+
+    content = "\n".join(
+        f"package-{index}"
+        for index in range(MAX_DEPENDENCIES_PER_SCAN)
+    )
+
+    with (
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock,
+            return_value={"maintenance_status": "ACTIVE"}
+        ),
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock,
+            return_value={"category": "PERMISSIVE"}
+        )
+    ):
+        result = await scan_requirements(content)
+
+    assert result["project_summary"]["total_dependencies"] == 100
+    assert len(result["dependencies"]) == 100
+
+
+@pytest.mark.asyncio
+async def test_scan_rejects_excessive_dependency_count():
+    """More than 100 dependencies should be rejected."""
+
+    content = "\n".join(
+        f"package-{index}"
+        for index in range(MAX_DEPENDENCIES_PER_SCAN + 1)
+    )
+
+    with (
+        patch(
+            "app.services.scan_service.analyze_maintenance",
+            new_callable=AsyncMock
+        ) as mock_maintenance,
+        patch(
+            "app.services.scan_service.analyze_license",
+            new_callable=AsyncMock
+        ) as mock_license
+    ):
+        with pytest.raises(
+            DependencyLimitExceededError,
+            match="maximum allowed is 100"
+        ):
+            await scan_requirements(content)
+
+    mock_maintenance.assert_not_awaited()
+    mock_license.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_scan_service_limits_concurrent_scans(monkeypatch):
+    """No more than three scans should execute simultaneously."""
+
+    test_semaphore = asyncio.Semaphore(MAX_CONCURRENT_SCANS)
+
+    monkeypatch.setattr(
+        "app.services.scan_service.scan_semaphore",
+        test_semaphore
+    )
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    active_scans = 0
+    maximum_active_scans = 0
+
+    async def controlled_scan(content):
+        nonlocal active_scans, maximum_active_scans
+
+        active_scans += 1
+        maximum_active_scans = max(
+            maximum_active_scans,
+            active_scans
+        )
+
+        if active_scans == MAX_CONCURRENT_SCANS:
+            started.set()
+
+        try:
+            await release.wait()
+            return {"content": content}
+
+        finally:
+            active_scans -= 1
+
+    with patch(
+        "app.services.scan_service._run_scan",
+        new_callable=AsyncMock,
+        side_effect=controlled_scan
+    ) as mock_scan:
+
+        tasks = [
+            asyncio.create_task(scan_requirements(f"scan-{index}"))
+            for index in range(MAX_CONCURRENT_SCANS)
+        ]
+
+        await asyncio.wait_for(started.wait(), timeout=2)
+
+        fourth_task = asyncio.create_task(
+            scan_requirements("scan-four")
+        )
+
+        # Allow the fourth task to attempt semaphore acquisition.
+        await asyncio.sleep(0)
+
+        assert mock_scan.await_count == MAX_CONCURRENT_SCANS
+
+        # Allow the active scans to finish.
+        release.set()
+
+        results = await asyncio.gather(*tasks, fourth_task)
+
+    assert len(results) == MAX_CONCURRENT_SCANS + 1
+    assert maximum_active_scans == MAX_CONCURRENT_SCANS
+    assert mock_scan.await_count == MAX_CONCURRENT_SCANS + 1
+@pytest.mark.asyncio
+async def test_scan_service_rejects_when_capacity_timeout_expires(monkeypatch):
+    """Reject a scan when all concurrency slots remain occupied."""
+
+    test_semaphore = asyncio.Semaphore(MAX_CONCURRENT_SCANS)
+
+    monkeypatch.setattr(
+        "app.services.scan_service.scan_semaphore",
+        test_semaphore
+    )
+
+    monkeypatch.setattr(
+        "app.services.scan_service.SCAN_QUEUE_TIMEOUT",
+        0.01
+    )
+
+    # Occupy all available scan slots.
+    for _ in range(MAX_CONCURRENT_SCANS):
+        await test_semaphore.acquire()
+
+    try:
+        with patch(
+            "app.services.scan_service._run_scan",
+            new_callable=AsyncMock
+        ) as mock_scan:
+
+            with pytest.raises(
+                ScanCapacityExceededError,
+                match="too many scans"
+            ):
+                await scan_requirements("requests==2.31.0")
+
+            mock_scan.assert_not_awaited()
+
+    finally:
+        # Release all slots after the test.
+        for _ in range(MAX_CONCURRENT_SCANS):
+            test_semaphore.release()
+@pytest.mark.asyncio
+async def test_scan_service_releases_slot_after_scan_error(monkeypatch):
+    """Ensure a failed scan releases its concurrency slot."""
+
+    test_semaphore = asyncio.Semaphore(MAX_CONCURRENT_SCANS)
+
+    monkeypatch.setattr(
+        "app.services.scan_service.scan_semaphore",
+        test_semaphore
+    )
+
+    with patch(
+        "app.services.scan_service._run_scan",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("Simulated scan failure")
+    ):
+        with pytest.raises(RuntimeError, match="Simulated scan failure"):
+            await scan_requirements("requests==2.31.0")
+
+    # The failed scan must have released its slot.
+    assert test_semaphore._value == MAX_CONCURRENT_SCANS
