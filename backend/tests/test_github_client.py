@@ -203,6 +203,66 @@ async def test_fetch_requirements_file_rejects_oversized_file():
 
 
 @pytest.mark.asyncio
+async def test_fetch_requirements_file_rejects_redirect():
+    """Reject redirects instead of following external destinations."""
+
+    api_url = (
+        "https://api.github.com/repos/"
+        "fastapi/fastapi/contents/requirements.txt"
+    )
+
+    redirect_url = "https://evil.example/malicious"
+
+    mock_response = MagicMock()
+    mock_response.status_code = 302
+    mock_response.headers = {
+        "Location": redirect_url,
+    }
+
+    mock_response.raise_for_status.side_effect = (
+        httpx.HTTPStatusError(
+            "Redirect response",
+            request=httpx.Request("GET", api_url),
+            response=httpx.Response(
+                302,
+                headers={"Location": redirect_url},
+                request=httpx.Request("GET", api_url),
+            ),
+        )
+    )
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+
+    with patch(
+        "app.integrations.github_client.httpx.AsyncClient"
+    ) as mock_async_client:
+
+        mock_async_client.return_value.__aenter__.return_value = (
+            mock_client
+        )
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await fetch_requirements_file(
+                "https://github.com/fastapi/fastapi"
+            )
+
+    mock_async_client.assert_called_once_with(
+        timeout=create_http_timeout(GITHUB_READ_TIMEOUT),
+        follow_redirects=False,
+    )
+
+    mock_client.get.assert_awaited_once_with(
+        api_url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "StackGuard-AI",
+        },
+    )
+
+
+@pytest.mark.asyncio
 async def test_fetch_requirements_file_rejects_empty_file():
     """Reject empty requirements files."""
 
