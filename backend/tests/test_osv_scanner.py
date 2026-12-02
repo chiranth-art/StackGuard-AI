@@ -1,6 +1,6 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
-
+from app.integrations.osv_scanner import parse_cvss_score
 import httpx
 import pytest
 
@@ -395,3 +395,34 @@ async def test_osv_retry_exhaustion():
     assert result["vulnerability_count"] is None
     assert result["error"] == "503 Service Unavailable"
     assert mock_client.post.call_count == 3
+# --------------------------------------------------
+# CVSS severity parsing tests
+# --------------------------------------------------
+
+def test_parse_cvss_v3_vector():
+    vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+
+    assert parse_cvss_score("CVSS_V3", vector) == "9.8"
+
+
+def test_parse_cvss_v4_vector():
+    vector = (
+        "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/"
+        "VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+    )
+
+    assert parse_cvss_score("CVSS_V4", vector) == "9.3"
+
+
+def test_parse_cvss_v2_vector():
+    vector = "AV:N/AC:L/Au:N/C:C/I:C/A:C"
+
+    assert parse_cvss_score("CVSS_V2", vector) == "10.0"
+
+
+def test_parse_invalid_cvss_vector():
+    assert parse_cvss_score("CVSS_V3", "invalid-vector") == "UNKNOWN"
+
+
+def test_parse_numeric_cvss_score():
+    assert parse_cvss_score("CVSS_V3", "7.5") == "7.5"    

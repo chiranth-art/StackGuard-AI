@@ -7,3 +7,4 @@ slowapi==0.1.10
 starlette==1.10.0
 uvicorn==0.54.0
 python-dotenv==1.2.4
+cvss==3.6

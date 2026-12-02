@@ -1,5 +1,7 @@
 
 import re
+from cvss.exceptions import CVSS2MalformedError, CVSS3MalformedError, CVSS4MalformedError
+from cvss import CVSS2, CVSS3, CVSS4
 from app.core.http_retry import request_with_retry
 
 import httpx
@@ -80,14 +82,20 @@ def extract_vulnerability(vulnerability: dict) -> dict:
                 continue
 
             severity_type = item.get("type", "")
-            severity_score = item.get("score", "UNKNOWN")
+            severity_value = item.get("score", "UNKNOWN")
 
-            if (
-                isinstance(severity_type, str)
-                and severity_type.upper().startswith("CVSS")
-                and isinstance(severity_score, str)
-            ):
-                severity = severity_score
+            if not isinstance(severity_type, str):
+                continue
+
+            if not severity_type.upper().startswith("CVSS"):
+                continue
+
+            severity = parse_cvss_score(
+                severity_type,
+                severity_value
+            )
+
+            if severity != "UNKNOWN":
                 break
 
     references = []
@@ -101,7 +109,9 @@ def extract_vulnerability(vulnerability: dict) -> dict:
 
             url = reference.get("url")
 
-            if isinstance(url, str) and url.startswith(("https://", "http://")):
+            if isinstance(url, str) and url.startswith(
+                ("https://", "http://")
+            ):
                 references.append(url)
 
     vulnerability_id = vulnerability.get("id")
@@ -109,18 +119,72 @@ def extract_vulnerability(vulnerability: dict) -> dict:
     modified = vulnerability.get("modified")
 
     return {
-        "id": vulnerability_id if isinstance(vulnerability_id, str) else None,
+        "id": (
+            vulnerability_id
+            if isinstance(vulnerability_id, str)
+            else None
+        ),
         "summary": (
             summary
             if isinstance(summary, str) and summary
             else "No summary available"
         ),
         "severity": severity,
-        "modified": modified if isinstance(modified, str) else None,
+        "modified": (
+            modified if isinstance(modified, str) else None
+        ),
         "references": references,
     }
+def parse_cvss_score(severity_type: str, severity_value: str):
+    """
+    Convert an OSV CVSS vector or numeric score into a numeric base score.
 
+    Supports CVSS 2.0, 3.x and 4.0.
+    Returns UNKNOWN when the score cannot be reliably parsed.
+    """
 
+    if not isinstance(severity_value, str):
+        return "UNKNOWN"
+
+    # Preserve compatibility with numeric severity values.
+    try:
+        numeric_score = float(severity_value)
+
+        if 0 <= numeric_score <= 10:
+            return str(numeric_score)
+
+    except (ValueError, TypeError):
+        pass
+
+    parsers = {
+        "CVSS_V2": CVSS2,
+        "CVSS_V3": CVSS3,
+        "CVSS_V4": CVSS4,
+    }
+
+    parser = parsers.get(severity_type.upper())
+
+    if parser is None:
+        return "UNKNOWN"
+
+    try:
+        parsed = parser(severity_value)
+        base_score = float(parsed.scores()[0])
+
+        if 0 <= base_score <= 10:
+            return str(base_score)
+
+    except (
+        ValueError,
+        TypeError,
+        IndexError,
+        CVSS2MalformedError,
+        CVSS3MalformedError,
+        CVSS4MalformedError,
+    ):
+        return "UNKNOWN"
+
+    return "UNKNOWN"
 async def scan_package(package_name: str, version: str) -> dict:
     """
     Check a specific Python package version against the OSV database.
