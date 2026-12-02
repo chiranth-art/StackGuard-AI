@@ -1,0 +1,17 @@
+
+services:
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+
+    image: stackguard-api:1.0
+    container_name: stackguard-api
+
+    ports:
+      - "8000:8000"
+
+    env_file:
+      - ./backend/.env
+
+    restart: unless-stopped
