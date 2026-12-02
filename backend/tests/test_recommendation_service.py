@@ -201,3 +201,28 @@ def test_recommendations_are_sorted_by_priority():
     assert result["summary"]["total_recommendations"] == 3
     assert result["summary"]["critical"] == 1
     assert result["summary"]["medium"] == 2
+
+
+def test_flags_failed_vulnerability_scan():
+    dependency = sample_dependency()
+    dependency["scan_status"] = "FAILED"
+    dependency["vulnerable"] = None
+    dependency["vulnerability_count"] = None
+    dependency["risk"] = {
+        "risk_score": None,
+        "risk_level": "UNKNOWN",
+    }
+
+    result = generate_recommendations(sample_scan([dependency]))
+
+    coverage_items = [
+        item for item in result["recommendations"]
+        if item["category"] == "SCAN_COVERAGE"
+    ]
+
+    assert len(coverage_items) == 1
+    assert coverage_items[0]["priority"] == "MEDIUM"
+    assert "failed" in coverage_items[0]["reason"].lower()
+    assert "unknown" in " ".join(
+        coverage_items[0]["evidence"]
+    ).lower()

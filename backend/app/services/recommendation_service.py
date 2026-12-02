@@ -190,28 +190,54 @@ def generate_recommendations(scan_result: dict) -> dict:
                 ],
             )
 
+
         # 5. Scan coverage recommendations
-        if dependency.get("scan_status") == "SKIPPED_VERSION_NOT_EXACT":
+        scan_status = dependency.get("scan_status")
+
+        if scan_status in (
+            "SKIPPED_VERSION_NOT_EXACT",
+            "FAILED",
+        ):
+            if scan_status == "FAILED":
+                reason = (
+                    f"{package} could not be checked for vulnerabilities "
+                    "because the vulnerability scan failed."
+                )
+                action = (
+                    "Retry the vulnerability scan later. Verify the "
+                    "dependency against a trusted vulnerability database "
+                    "before considering it safe."
+                )
+                evidence = [
+                    "Vulnerability scan: failed",
+                    "Vulnerability status: unknown",
+                ]
+            else:
+                reason = (
+                    f"{package} could not be checked for vulnerabilities "
+                    "because its declared version is not exact."
+                )
+                action = (
+                    "Resolve the dependency to a specific version using "
+                    "a lockfile or resolved dependency list, then scan "
+                    "that version."
+                )
+                evidence = [
+                    f"Version constraint: {dependency.get('version_constraint', 'unspecified')}",
+                    "Vulnerability scan: skipped",
+                ]
+
             _add_recommendation(
                 recommendations,
                 package,
                 "SCAN_COVERAGE",
                 "MEDIUM",
                 "Improve vulnerability scan coverage",
-                (
-                    f"{package} could not be checked for vulnerabilities "
-                    "because its declared version is not exact."
-                ),
-                (
-                    "Resolve the dependency to a specific version using "
-                    "a lockfile or resolved dependency list, then scan "
-                    "that version."
-                ),
-                [
-                    f"Version constraint: {dependency.get('version_constraint', 'unspecified')}",
-                    "Vulnerability scan: skipped",
-                ],
+                reason,
+                action,
+                evidence,
             )
+
 
     # Sort recommendations by priority.
     recommendations.sort(
@@ -238,3 +264,26 @@ def generate_recommendations(scan_result: dict) -> dict:
         "summary": summary,
         "recommendations": recommendations,
     }
+def test_flags_failed_vulnerability_scan():
+    dependency = sample_dependency()
+    dependency["scan_status"] = "FAILED"
+    dependency["vulnerable"] = None
+    dependency["vulnerability_count"] = None
+    dependency["risk"] = {
+        "risk_score": None,
+        "risk_level": "UNKNOWN",
+    }
+
+    result = generate_recommendations(sample_scan([dependency]))
+
+    coverage_items = [
+        item for item in result["recommendations"]
+        if item["category"] == "SCAN_COVERAGE"
+    ]
+
+    assert len(coverage_items) == 1
+    assert coverage_items[0]["priority"] == "MEDIUM"
+    assert "failed" in coverage_items[0]["reason"].lower()
+    assert "unknown" in " ".join(
+        coverage_items[0]["evidence"]
+    ).lower()
