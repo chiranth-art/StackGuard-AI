@@ -21,8 +21,6 @@ def test_retry_after_seconds():
     delay = get_retry_delay(response, 0.5)
 
     assert delay == 5.0
-
-
 def test_retry_after_respects_maximum_delay():
     response = httpx.Response(
         503,
@@ -32,8 +30,6 @@ def test_retry_after_respects_maximum_delay():
     delay = get_retry_delay(response, 0.5)
 
     assert delay == 30.0
-
-
 def test_retry_after_invalid_header_uses_fallback():
     response = httpx.Response(
         503,
@@ -43,8 +39,15 @@ def test_retry_after_invalid_header_uses_fallback():
     delay = get_retry_delay(response, 2.0)
 
     assert delay == 2.0
+def test_retry_after_negative_value_uses_fallback():
+    response = httpx.Response(
+        429,
+        headers={"Retry-After": "-5"},
+    )
 
+    delay = get_retry_delay(response, 2.0)
 
+    assert delay == 2.0
 def test_retry_after_http_date():
     future_date = (
         datetime.now(timezone.utc)
@@ -64,8 +67,26 @@ def test_retry_after_http_date():
     delay = get_retry_delay(response, 0.5)
 
     assert 0 < delay <= 10
+def test_retry_after_naive_http_date_uses_utc():
+    naive_date = (
+        datetime.now(timezone.utc)
+        + timedelta(seconds=10)
+    ).replace(tzinfo=None)
 
+    response = httpx.Response(
+        429,
+        headers={
+            "Retry-After": "Tue, 02 Dec 2026 13:00:00"
+        },
+    )
 
+    with patch(
+        "app.core.http_retry.parsedate_to_datetime",
+        return_value=naive_date,
+    ):
+        delay = get_retry_delay(response, 0.5)
+
+    assert 0 <= delay <= 10
 @pytest.mark.asyncio
 async def test_request_with_retry_uses_retry_after():
     retry_response = MagicMock()

@@ -20,15 +20,6 @@ from main import (
     DependencyLimitExceededError,
     ScanCapacityExceededError,
 )
-from main import (
-    MAX_UPLOAD_REQUEST_SIZE,
-    app,
-    limiter,
-    upload_requirements,
-    DependencyLimitExceededError,
-)
-
-
 # --------------------------------------------------
 # Test client and shared fixtures
 # --------------------------------------------------
@@ -859,6 +850,81 @@ def test_github_scan_handles_secondary_rate_limit_error():
     assert response.json()["detail"] == (
         "GitHub API rate limit exceeded. Please try again later."
     )
+def test_github_scan_handles_403_with_invalid_json():
+    """Test that malformed GitHub 403 responses are handled safely."""
+
+    request = httpx.Request(
+        "GET",
+        "https://api.github.com/repos/fastapi/fastapi"
+    )
+
+    error_response = httpx.Response(
+        403,
+        content=b"Invalid JSON response",
+        headers={"Content-Type": "application/json"},
+        request=request
+    )
+
+    github_error = httpx.HTTPStatusError(
+        "Forbidden",
+        request=request,
+        response=error_response
+    )
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=github_error
+    ):
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == (
+        "Unable to retrieve repository data from GitHub"
+    )
+
+
+def test_github_scan_handles_http_429_rate_limit():
+    """Test that a direct GitHub HTTP 429 response returns HTTP 429."""
+
+    request = httpx.Request(
+        "GET",
+        "https://api.github.com/repos/fastapi/fastapi"
+    )
+
+    error_response = httpx.Response(
+        429,
+        request=request
+    )
+
+    github_error = httpx.HTTPStatusError(
+        "Too Many Requests",
+        request=request,
+        response=error_response
+    )
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=github_error
+    ):
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 429
+    assert response.json()["detail"] == (
+        "GitHub API rate limit exceeded. Please try again later."
+    )
+
 
 def test_github_scan_handles_other_http_status_errors():
     """Test that unexpected GitHub HTTP errors return HTTP 502."""
