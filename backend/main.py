@@ -466,6 +466,59 @@ async def scan_github_repository_endpoint(
 
         status_code = exc.response.status_code
 
+        # GitHub primary rate limit:
+        # HTTP 403 with X-RateLimit-Remaining: 0.
+        is_rate_limited = (
+            status_code == 403
+            and exc.response.headers.get(
+                "X-RateLimit-Remaining"
+            ) == "0"
+        )
+
+        # GitHub secondary rate limit:
+        # HTTP 403 with Retry-After or an explicit
+        # secondary rate-limit message.
+        if status_code == 403 and not is_rate_limited:
+
+            retry_after = exc.response.headers.get(
+                "Retry-After"
+            )
+
+            try:
+                error_data = exc.response.json()
+
+            except (ValueError, TypeError):
+                error_data = {}
+
+            error_message = (
+                error_data.get("message", "")
+                if isinstance(error_data, dict)
+                else ""
+            )
+
+            is_secondary_rate_limit = (
+                isinstance(error_message, str)
+                and "secondary rate limit" in error_message.lower()
+            )
+
+            is_rate_limited = (
+                bool(retry_after)
+                or is_secondary_rate_limit
+            )
+
+        # GitHub may also return HTTP 429 for rate limiting.
+        if status_code == 429:
+            is_rate_limited = True
+
+        if is_rate_limited:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    "GitHub API rate limit exceeded. "
+                    "Please try again later."
+                )
+            ) from exc
+
         if status_code == 404:
             raise HTTPException(
                 status_code=404,
@@ -473,18 +526,6 @@ async def scan_github_repository_endpoint(
                     "Repository or requirements.txt file was not found. "
                     "Check that the repository is public and contains "
                     "requirements.txt."
-                )
-            ) from exc
-
-        if (
-            status_code == 403
-            and exc.response.headers.get("X-RateLimit-Remaining") == "0"
-        ):
-            raise HTTPException(
-                status_code=429,
-                detail=(
-                    "GitHub API rate limit exceeded. "
-                    "Please try again later."
                 )
             ) from exc
 

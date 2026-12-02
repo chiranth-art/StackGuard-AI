@@ -817,7 +817,48 @@ def test_github_scan_handles_rate_limit_error():
     assert response.json()["detail"] == (
         "GitHub API rate limit exceeded. Please try again later."
     )
+def test_github_scan_handles_secondary_rate_limit_error():
+    """Test that GitHub secondary rate limits return HTTP 429."""
 
+    request = httpx.Request(
+        "GET",
+        "https://api.github.com/repos/fastapi/fastapi"
+    )
+
+    error_response = httpx.Response(
+        403,
+        headers={"Retry-After": "60"},
+        json={
+            "message": (
+                "You have exceeded a secondary rate limit. "
+                "Please wait a few minutes before trying again."
+            )
+        },
+        request=request
+    )
+
+    github_error = httpx.HTTPStatusError(
+        "Secondary rate limit exceeded",
+        request=request,
+        response=error_response
+    )
+
+    with patch(
+        "main.scan_github_repository",
+        new_callable=AsyncMock,
+        side_effect=github_error
+    ):
+        response = client.post(
+            "/api/v1/scans/github",
+            json={
+                "repository_url": "https://github.com/fastapi/fastapi"
+            }
+        )
+
+    assert response.status_code == 429
+    assert response.json()["detail"] == (
+        "GitHub API rate limit exceeded. Please try again later."
+    )
 
 def test_github_scan_handles_other_http_status_errors():
     """Test that unexpected GitHub HTTP errors return HTTP 502."""
