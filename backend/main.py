@@ -57,6 +57,13 @@ from app.schemas.repository_schema import (
 
 from app.schemas.recommendation_schema import RecommendationResponse
 
+from dotenv import load_dotenv
+
+
+# Load local environment variables without overriding
+# environment variables supplied by the deployment platform.
+load_dotenv(override=False)
+
 
 # --------------------------------------------------
 # CORS configuration
